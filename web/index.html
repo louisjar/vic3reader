@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>维多利亚 3 · 脚本阅读器</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/ideas.css">
+  <script src="/ideas.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside id="rail">
+    <a class="brand" href="#compare"><img src="/mark.svg" alt=""><span>维多利亚 3<small>脚 本 阅 读 器</small></span></a>
+    <nav></nav>
+    <footer id="status"></footer>
+  </aside>
+  <button class="shade" aria-label="关闭菜单" data-action="nav"></button>
+  <main>
+    <header>
+      <button class="bare menu" aria-label="切换菜单" data-action="nav" data-icon="menu"></button>
+      <form id="finder" role="search">
+        <span data-icon="search"></span>
+        <input id="query" aria-label="搜索" type="search" autocomplete="off" placeholder="搜索中文名、英文名或脚本 ID">
+        <kbd>Ctrl K</kbd>
+      </form>
+      <div id="tools">
+        <button class="bare" data-action="stars" title="收藏夹"><span data-icon="star"></span><span>收藏夹</span></button>
+        <i></i>
+        <button class="bare" data-action="help" title="使用说明"><span data-icon="help"></span><span>使用说明</span></button>
+      </div>
+    </header>
+    <div id="view" aria-live="polite"><div class="loading"><span></span>正在读取本地游戏文件…</div></div>
+  </main>
+  <dialog id="panel"></dialog>
+  <dialog id="popup"></dialog>
+  <div id="toast" role="status"></div>
+</body>
+</html>

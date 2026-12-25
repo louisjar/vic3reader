@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+.test-output/
+我的译名.json
+.vic3-names-*
