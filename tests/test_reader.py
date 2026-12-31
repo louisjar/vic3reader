@@ -120,6 +120,55 @@ class ScriptTests(unittest.TestCase):
                 self.assertEqual(item["dlc"], [{"name":name, "kind":"check", "pack":"dlc008"}])
                 self.assertEqual(lib.pack_name("unknown_feature"), "unknown_feature")
 
+    def test_needs_incomplete_definitions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            for cat in ("interest_groups", "buy_packages", "pop_needs", "goods"):
+                (game / "common" / cat).mkdir(parents=True)
+            (game / "common/buy_packages/test.txt").write_text(
+                "wealth_10 = { goods = { popneed_missing = 7 } }\n"
+                "wealth_2 = { goods = { popneed_food = 1.5 } }", encoding="utf8")
+            (game / "common/pop_needs/test.txt").write_text(
+                "popneed_food = { default = grain entry = { goods = grain } "
+                "entry = { goods = missing weight = 0.8 min_supply_share = 0 } }", encoding="utf8")
+            (game / "common/goods/test.txt").write_text("grain = {}", encoding="utf8")
+            lib = Library(Index(game).refresh(), game)
+            self.addCleanup(lib.db.close)
+            data = api(lib, "/api/needs", {})
+            self.assertEqual([(x["level"], x["amounts"]) for x in data["levels"]],
+                             [(2, {"popneed_food": 1.5}), (10, {"popneed_missing": 7})])
+            needs = {n["key"]: n for n in data["needs"]}
+            self.assertEqual(needs["popneed_missing"]["entries"], [])
+            self.assertEqual(needs["popneed_food"]["entries"], [
+                dict(goods="grain", weight=None, min=None, max=None),
+                dict(goods="missing", weight=0.8, min=0, max=None)])
+            self.assertEqual(data["goods"]["missing"]["name"], "missing")
+
+    def test_movement_optional_fields_and_source_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            for cat in ("interest_groups", "political_movements", "political_movement_pop_support"):
+                (game / "common" / cat).mkdir(parents=True)
+            path = "common/political_movements/test.txt"
+            (game / path).write_text(
+                "@base = 5\nmovement_test = {\n creation_trigger = {}\n"
+                " pop_support_factors = { hint hint }\n}", encoding="utf8")
+            (game / "common/political_movement_pop_support/test.txt").write_text(
+                "hint = { name = hint_text }", encoding="utf8")
+            loc = game / "localization/simp_chinese/test_l_simp_chinese.yml"
+            loc.parent.mkdir(parents=True)
+            loc.write_text('l_simp_chinese:\n hint_text: "条件提示"\n', encoding="utf8")
+            lib = Library(Index(game).refresh(), game)
+            self.addCleanup(lib.db.close)
+            data = api(lib, "/api/movements", {})
+            self.assertEqual(data["categories"], [])
+            self.assertEqual(data["factors"][0]["label"], "条件提示")
+            movement, = data["movements"]
+            self.assertEqual((movement["path"], movement["line"], movement["last"]), (path, 2, 5))
+            self.assertEqual((movement["short"], movement["alias"], movement["english"]), ("", "", ""))
+            self.assertEqual(movement["tree"][0], ["creation_trigger", "=", "", 3, 3, []])
+            self.assertEqual([item[2] for item in movement["tree"][1][5]], ["hint", "hint"])
+
     def test_single_listener(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "common/interest_groups").mkdir(parents=True)
@@ -184,6 +233,75 @@ class ScriptTests(unittest.TestCase):
                 finally:
                     server.shutdown()
 
+    def test_personal_variant_bindings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / "game"
+            group = game / "common/interest_groups/test.txt"
+            ideas = game / "common/ideologies/00_ig_test.txt"
+            group.parent.mkdir(parents=True)
+            ideas.parent.mkdir(parents=True)
+            group.write_text("ig_a = { ideologies = { base_a base_b person } }", encoding="utf8")
+            ideas.write_text('base_a = {} base_b = {} person = { character_ideology = yes } '
+                             'extra = { icon = "gfx/unique.dds" } other = {}', encoding="utf8")
+            original = ideas.read_bytes()
+            names, variants = root / "我的译名.json", root / "我的变体.json"
+            index = Index(game)
+            lib = Library(index.refresh(), game)
+            self.addCleanup(lib.db.close)
+            ids = {r["key"]:r["id"] for r in lib.query("SELECT * FROM entry")}
+            signature = lib.meta()["signature"]
+            with Server(index, 0, names_path=names, variants_path=variants) as server:
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+
+                def request(payload=None, origin=server.url):
+                    client = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=4)
+                    try:
+                        if payload is None:
+                            client.request("GET", "/api/meta")
+                        else:
+                            client.request("POST", "/api/variant", json.dumps(payload),
+                                           {"Content-Type":"application/json", "Origin":origin})
+                        response = client.getresponse()
+                        return response.status, json.loads(response.read())
+                    finally:
+                        client.close()
+
+                def save(target, previous="", source="extra", origin=server.url, **changes):
+                    payload = dict(id=ids[source], key=source, value=target, previous=previous, v=signature)
+                    return request({**payload, **changes}, origin)
+
+                try:
+                    self.assertEqual(request()[1]["variantBindings"], {})
+                    self.assertEqual(save("base_a", origin="null")[0], 403)
+                    self.assertEqual(save("base_a", v="old")[0], 409)
+                    self.assertEqual(save("base_a", id=ids["other"])[0], 400)
+                    self.assertEqual(save("base_a", source="ig_a")[0], 400)
+                    self.assertEqual(save("base_a", source="base_b")[0], 400)
+                    for target in ("extra", "other", "person", "ig_a", "missing", None):
+                        self.assertEqual(save(target)[0], 400, target)
+                    self.assertFalse(variants.exists())
+                    self.assertEqual(save("base_a"), (200, {"variantBindings":{"extra":"base_a"}}))
+                    self.assertEqual(request()[1]["variantBindings"], {"extra":"base_a"})
+                    self.assertEqual(save("base_b")[0], 409)
+                    self.assertEqual(save("base_b", "base_a")[0], 200)
+                    self.assertEqual(json.loads(variants.read_text("utf8")), {"extra":"base_b"})
+                    self.assertEqual(save("", "base_b"), (200, {"variantBindings":{}}))
+                    variants.write_text('{"extra":"removed"}', encoding="utf8")
+                    self.assertEqual(save("", "removed")[0], 200)
+                    for bad in ("{", '["extra"]', '{"extra":42}'):
+                        variants.write_text(bad, encoding="utf8")
+                        status, meta = request()
+                        self.assertEqual(status, 200)
+                        self.assertEqual(meta["variantBindings"], {})
+                        self.assertIn("我的变体.json", meta["variantsError"])
+                        self.assertEqual(save("base_a")[0], 400)
+                        self.assertEqual(variants.read_text("utf8"), bad)
+                    self.assertFalse(names.exists())
+                    self.assertEqual(ideas.read_bytes(), original)
+                finally:
+                    server.shutdown()
+
     def test_source_reload_and_no_files_written(self):
         with tempfile.TemporaryDirectory() as tmp:
             game = Path(tmp)
@@ -239,6 +357,48 @@ class ClientTests(unittest.TestCase):
             path = self.lib.info(key, kind)["icon"]
             self.assertTrue(dds.png(icon_path(GAME, path)).startswith(b"\x89PNG"))
         self.assertIn("landowners", self.meta["icons"])
+
+    def test_pop_needs_1153(self):
+        if self.meta["version"] != "1.15.3":
+            self.skipTest("这一组回归断言专用于 1.15.3")
+        data = api(self.lib, "/api/needs", {})
+        levels = {x["level"]: x for x in data["levels"]}
+        needs = {n["key"]: n for n in data["needs"]}
+        goods = data["goods"]
+        self.assertEqual(list(levels), list(range(1, 100)))
+        self.assertEqual((len(needs), len(goods), sum(len(n["entries"]) for n in needs.values())),
+                         (15, 35, 52))
+        self.assertEqual({k for x in levels.values() for k in x["amounts"]}, set(needs))
+        self.assertEqual({e["goods"] for n in needs.values() for e in n["entries"]}, set(goods))
+        self.assertEqual([sum(levels[i]["amounts"].values()) for i in (1, 17, 20, 99)],
+                         [151, 694, 921, 1708352])
+        self.assertEqual(levels[21]["label"], "安稳")
+        self.assertEqual(levels[21]["icon"], self.meta["icons"]["secure"])
+        self.assertEqual(levels[1]["amounts"]["popneed_basic_food"], 90)
+        food = needs["popneed_basic_food"]
+        self.assertEqual(food["default"], "grain")
+        self.assertEqual([goods[e["goods"]]["name"] for e in food["entries"]],
+                         ["谷物", "鱼类", "肉类", "水果", "加工食品"])
+
+    def test_political_movements_1153(self):
+        if self.meta["version"] != "1.15.3":
+            self.skipTest("这一组回归断言专用于 1.15.3")
+        data = api(self.lib, "/api/movements", {})
+        movements = {m["key"]: m for m in data["movements"]}
+        categories = {c["key"] for c in data["categories"]}
+        factors = {f["key"]: f["label"] for f in data["factors"]}
+        self.assertEqual((len(movements), len(categories), len(factors)), (41, 5, 61))
+        self.assertEqual(factors["movement_support_high_literacy"], "高识字率")
+        self.assertEqual(movements["movement_meiji_restorationist"]["alias"], "尊王攘夷运动")
+        self.assertEqual(movements["movement_royalist_absolutist"]["short"], "专制")
+        self.assertEqual(movements["movement_carlist"]["short"], "")
+        for m in movements.values():
+            with self.subTest(key=m["key"]):
+                fields = {r[0]: r for r in m["tree"]}
+                self.assertIn(fields["category"][2], categories)
+                self.assertEqual(m["links"][fields["ideology"][2]]["cat"], "ideologies")
+                self.assertTrue(all(row[2] in factors for row in fields["pop_support_factors"][5]))
+                self.assertTrue(fields["pop_support_weight"][5])
 
     def test_party_index_and_guide_sources_1153(self):
         if self.meta["version"] != "1.15.3":

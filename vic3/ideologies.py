@@ -5,6 +5,7 @@ import re
 from collections import defaultdict
 
 from .compare import STANCES, tail
+from .names import PersonalEdits
 from .spectra import build_axes
 
 # One primary reading theme per family. These are editorial cross-references to
@@ -227,8 +228,7 @@ def law_catalog(lib):
     return topics, laws
 
 
-def guide(lib):
-    effects = technology_effects(lib)
+def ideology_groups(lib):
     groups = []
     owners = defaultdict(list)
     for row in lib.query("SELECT * FROM entry WHERE cat='interest_groups' ORDER BY id"):
@@ -237,6 +237,35 @@ def guide(lib):
         for key in group["base"]:
             owners[key].append(group["key"])
         groups.append(group)
+    return groups, owners
+
+
+def is_group_base(node, owners):
+    return node.key in owners and node.get("character_ideology") != "yes"
+
+
+class VariantBindings(PersonalEdits):
+    """Only non-base ideologies can point to game-defined group bases."""
+
+    def update(self, lib, eid, key, value, previous):
+        if type(eid) is not int or not all(isinstance(v, str) for v in (key, value, previous)):
+            raise ValueError("请指定要绑定的意识形态和集团基础。")
+        source = lib.row("ideologies", key)
+        if not source or source["id"] != eid:
+            raise ValueError("意识形态与当前条目不匹配，请刷新后重试。")
+        _, owners = ideology_groups(lib)
+        if is_group_base(lib.node(eid), owners):
+            raise ValueError("集团基础不能绑定到其他意识形态。")
+        if value:
+            target = lib.lookup("ideologies", value)
+            if not target or not is_group_base(target, owners):
+                raise ValueError("请选择游戏中已有的集团基础意识形态。")
+        return self._save(key, value, previous)
+
+
+def guide(lib):
+    effects = technology_effects(lib)
+    groups, owners = ideology_groups(lib)
 
     items = []
     topics, laws = law_catalog(lib)
@@ -246,10 +275,10 @@ def guide(lib):
         node = lib.node(row["id"])
         key = node.key
         filename = row["path"].rsplit("/", 1)[-1].lower()
-        if node.get("character_ideology") == "yes":
-            role = "person"
-        elif key in owners:
+        if is_group_base(node, owners):
             role = "base"
+        elif node.get("character_ideology") == "yes":
+            role = "person"
         elif "movement" in filename or "_movement" in key:
             role = "movement"
         elif "_ig_" in filename or "_rlit_" in filename:

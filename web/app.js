@@ -11,6 +11,7 @@ const paths = {
   lang:'M3 5h12M9 2v3m3 0q-1 9-9 13m2-9q2 5 7 7m0 5 5-12 5 12m-8-4h6',
   people:'M11 12a4 4 0 1 0-.01 0M3 21v-2q0-4 5-4h5q5 0 5 4v2M17 4a4 4 0 0 1 0 7m2 4q3 1 3 5',
   ballot:'M3 14h18v7H3zM6 14v-3h2m8 0h2v3M7 6l6-5 5 6-6 5z',
+  movement:'M3 9h5l11-5v15L8 14H3Zm5 0v5m-3 0 2 6h3l-2-6m13-5v5',
   search:'M10.5 18a7.5 7.5 0 1 1 .01 0M16 16l5 5',
   star:'M12 2l3.1 6.2L22 9.3l-5 4.9 1.2 6.8-6.2-3.2L5.8 21 7 14.2 2 9.3l6.9-1.1Z',
   help:'M12 22a10 10 0 1 0-.01 0M9 9a3 3 0 1 1 5 2.3q-2 1-2 2.7m0 3h.01',
@@ -21,6 +22,7 @@ const paths = {
   flag:'M5 22V4c5-5 10 4 16-1v11c-6 5-11-4-16 1',
   factory:'M3 20V9l6 4V9l6 4 1-10h4l1 17H3Zm4-4h1m3 0h1m3 0h1',
   package:'M12 22 3 17V7l9-5 9 5v10zm0 0V12L3 7m9 5 9-5M7.5 4.5l9 5V14',
+  basket:'M2 10h20l-2.5 10h-15L2 10Zm4 0 4-7m8 7-4-7m-6 11 .6 2.5M12 14v2.5m4-2.5-.6 2.5',
   flask:'M9 3h6m-5 0v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8',
   file:'M6 2h8l5 5v15H5V2zm8 0v6h5M9 12h6m-6 4h6',
   code:'m8 6-6 6 6 6m8-12 6 6-6 6M14 3 10 21',
@@ -49,16 +51,17 @@ const categories = {
   'history/characters':'历史人物','history/states':'地区历史','history/buildings':'开局建筑','history/governments':'政府历史',
   'history/pops':'人群历史','history/population':'人口历史','history/diplomacy':'外交历史','history/political_movements':'政治运动历史',
   cultures:'文化', religions:'宗教', law_groups:'法律组', game_concepts:'游戏概念', decisions:'决议', institutions:'机构',
-  character_templates:'人物模板', character_traits:'人物特质', parties:'政党', pop_types:'职业', pop_needs:'人群需求',
+  character_templates:'人物模板', character_traits:'人物特质', parties:'政党', pop_types:'职业', pop_needs:'人群需求', buy_packages:'财富等级购买包',
   company_types:'公司', production_method_groups:'生产方式组', country_formation:'国家统一', government_types:'政府类型',
   strategic_regions:'战略区域', geographic_regions:'地理区域', discrimination_traits:'文化特质', government_setup:'政府设置',
-  political_movements:'政治运动', political_lobbies:'政治游说团体', building_groups:'建筑组', achievements:'成就', defines:'常量',
+  political_movements:'政治运动', political_movement_categories:'政治运动类别', political_movement_pop_support:'人群支持提示',
+  political_lobbies:'政治游说团体', building_groups:'建筑组', achievements:'成就', defines:'常量',
   on_actions:'触发动作', amendments:'修正案', decrees:'法令', prestige_goods:'名牌商品', diplomatic_actions:'外交行动',
   diplomatic_plays:'外交博弈', company_charter_types:'公司特许状', loc:'本地化文本', eras:'时代', flag_definitions:'旗帜定义',
   country_creation:'国家创建', country_ranks:'国家等级', country_types:'国家类型', dynamic_country_names:'动态国名',
   coat_of_arms:'纹章', state_traits:'地区特质', combat_unit_types:'作战单位', subject_types:'附属国类型', journal_entry_groups:'日志组'
 };
-const frequent = {interest_groups:'people',parties:'ballot',ideologies:'brain',interest_group_traits:'badge',laws:'law',country_definitions:'flag',buildings:'factory',goods:'package',technologies:'flask',production_methods:'sliders',events:'file',scripted_effects:'code'};
+const frequent = {interest_groups:'people',parties:'ballot',political_movements:'movement',ideologies:'brain',interest_group_traits:'badge',laws:'law',pop_needs:'basket',country_definitions:'flag',buildings:'factory',goods:'package',technologies:'flask',production_methods:'sliders',events:'file',scripted_effects:'code'};
 const catName = k => categories[k] || k;
 const view = $('#view'), query = $('#query'), panel = $('#panel'), popup = $('#popup');
 let meta, data, route, requestID=0, toastTimer, searchTimer, tag='SPA', dlc=true, vars='', onlyDiff=false, expanded=new Set();
@@ -83,6 +86,14 @@ async function api(name, params={}) {
   const body=await res.json();
   if(!res.ok) throw new Error(body.error||'读取失败');
   return body;
+}
+async function listEntries(cat,q='',mode='browse'){
+  const entries=[];
+  for(let page=0;;page++){
+    const r=await api('search',{cat,q,mode,page});
+    entries.push(...r.items);
+    if(!r.more)return entries;
+  }
 }
 function pic(path,cls='thumb') {
   return path?`<img class="${cls}" alt="" loading="lazy" src="/api/icon?path=${encodeURIComponent(path)}">`:'';
@@ -174,7 +185,7 @@ function navigate(mode,args={},replace=false){
 function readRoute() {
   const [mode,params]=location.hash.slice(1).split('?');
   const p=new URLSearchParams(params);
-  const flat=p.get('flat')==='1'&&['ideologies','laws','law_groups','parties'].includes(p.get('cat'));
+  const flat=p.get('flat')==='1'&&['ideologies','laws','law_groups','parties','pop_needs','political_movements'].includes(p.get('cat'));
   return {mode:['browse','text','loc','stars'].includes(mode)?mode:'compare', q:p.get('q')||'',
     flat, cat:Object.hasOwn(meta.cats,p.get('cat'))?p.get('cat'):'',page:Math.max(0,parseInt(p.get('page'),10)||0),
     tag:meta.countries.find(c=>c[0]===(p.get('tag')||tag).toUpperCase())?.[0]||tag};
@@ -289,6 +300,7 @@ function textHit(x,q){
 }
 function card(x) {
   if(x.cat==='parties')x=partyGuide.summary(x);
+  if(x.cat==='political_movements')x=movementGuide.summary(x);
   const loc=x.cat==='loc';
   return `<button class="card" ${!loc&&!x.id?`data-missing="${esc(x.key)}" data-kind="${esc(x.cat)}"`:refAttr(x)}>${pic(x.icon,'card-icon')||`<span class="fallback">${icon(loc?'lang':frequent[x.cat]||'code')}</span>`}
     <div><strong>${named(x)}</strong>${x.name!==x.key?`<code>${esc(x.key)}</code>`:''}${dlcLabels(x.dlc)}</div>
@@ -305,6 +317,10 @@ async function browse(seq){
   const ideas=mode==='browse'&&cat==='ideologies';
   const lawIndex=mode==='browse'&&(cat==='laws'||cat==='law_groups');
   const parties=mode==='browse'&&cat==='parties';
+  const needs=mode==='browse'&&cat==='pop_needs';
+  const movements=mode==='browse'&&cat==='political_movements';
+  if(movements&&!route.flat)return movementGuide.show(seq);
+  if(needs&&!route.flat)return needsGuide.show(seq);
   if(parties&&!route.flat)return partyGuide.show(seq);
   if((ideas||lawIndex&&!q)&&!route.flat)return ideaGuide.show(seq);
   const title={loc:'本地化文本',text:'全文检索',stars:'收藏夹',browse:cat?catName(cat):q?'搜索结果':'脚本目录'}[mode];
@@ -314,6 +330,8 @@ async function browse(seq){
     ${cat?`<code>${esc(cat)}</code>`:''}</div><p>${esc(desc)}</p></section>`;
   if(ideas)html+='<a class="link" href="#browse?cat=ideologies">返回意识形态导读</a>';
   if(parties)html+='<a class="link" href="#browse?cat=parties">返回政党导读</a>';
+  if(needs)html+='<a class="link" href="#browse?cat=pop_needs">按生活水平查看需求</a>';
+  if(movements)html+='<a class="link" href="#browse?cat=political_movements">返回政治运动预览</a>';
   if(lawIndex)html+=`<a class="link" href="#browse?cat=${cat}">${icon('back',15)}按游戏分组</a>`;
   if(isIndex){
     view.innerHTML=html+catalog();return;
@@ -397,10 +415,13 @@ function help(){
     <p>这是开局脚本的静态推算。未模拟完整引擎、运行中事件、存档和模组加载顺序。默认假设所有 DLC 功能开启，可在“推演条件”切换。执政只标记国家历史明确指定的集团。</p>
     <h4>DLC 来源</h4><p>对照页标注影响开局差异的 DLC。条目上的“DLC”来自脚本标记，“DLC 条件”表示脚本检查了相关开关，“DLC 改动”表示其他脚本会在特定条件下使用或改变该项。在条目中展开标签可查看对应行。搜索 DLC 全名或编号（如 dlc016）可以查找相关定义。未识别的开关保留原名。</p>
     <h4>意识形态导读</h4><p>立场光谱按意识形态和法律组逐行排列。点意识形态看详情，点法律组筛选，点法律名查看表态原文。“中立”对应脚本明确写出的 neutral。没有单独表态的法律不列入表格。</p>
-    <p>在“全部”或“集团基础”里，点基础条目下的“展开”查看同图标变体。没有对应基础图标的集团扩展排在各组之后。变体各自保留脚本里的法律态度。</p>
+    <p>“设计分析”可以比较集团基础立场的分工、新立场接手的法律组和具体法律态度。选择“只看基础分工”读各条立场的核心问题。点“如何判断同一生态位”查看归类方法。</p>
+    <p>在“全部”或“集团基础”里，点“展开”查看变体。按脚本中的替换集团比较法律组，重合数量最多且唯一、至少重合一组时自动归类。点非基础条目的“绑定基础”可自行选择归属，手动绑定优先，解除后恢复自动判断。</p>
     <h4>集团扩展</h4><p>在主题索引、坐标对照或按法律页选择“集团扩展”，可以按替换、授予来源和事件线筛选。一个立场可有多种来源。点开“来源与替换”可查看移除、加入或调用效果的脚本行。</p>
     <h4>政党</h4><p>选一个利益集团，查看各党的激活条件、入党限制和影响权重的因素。点政党可核对领袖、法律、科技、其他成员和各国党名的条件。试算按脚本顺序计算勾选的修正，实际归属取决于游戏进程。</p>
+    <h4>政治运动</h4><p>按类别浏览运动，选择一项法律比较默认核心立场。在“人群与领袖”里，可按游戏中的支持提示和受施压集团的领袖立场筛选。点击运动名查看成立、解散及人群支持条件。</p>
     <h4>法律组</h4><p>左侧“法律”按游戏分组。展开一组，点名称查看脚本，点“看立场”查看支持者和反对者。若法律没有单列态度且指定了母法，页面会标出母法及其立场。</p>
+    <h4>人群需求</h4><p>按生活水平查看每组可用的商品。点档名从该档第一级开始看，用下拉框或左右箭头切换等级。搜索商品可反查它能满足哪些需求。等级取自财富购买包，实际生活水平还可能受其他修正影响。</p>
     <h4>查找和阅读</h4><p>按 Ctrl K 搜索。条目内可以点击引用，查看脚本原文、反向引用和中英文本。“展开调用”会代入已知参数。不能确定的动态文本保留游戏表达式。按 Esc 关闭窗口。</p>
     <h4>游戏原文件</h4><code class="path">${esc(meta.game)}</code>
     <p>从 common、events、dlc_metadata、中文及英文本地化和文本图标表读取。索引只保存在运行内存中。游戏更新后刷新页面或点击左下角的重新扫描即可。收藏夹只保存分类和脚本键。</p>`);
@@ -410,9 +431,14 @@ function doSearch(replace=false){
   const args={cat:route.cat,q:query.value.trim(),...(route.flat?{flat:1}:{})};
   const p=new URLSearchParams(location.hash.split('?')[1]);
   if(mode==='browse'&&route.cat==='parties'&&!route.flat&&p.get('ig'))args.ig=p.get('ig');
+  if(mode==='browse'&&route.cat==='pop_needs'&&!route.flat&&p.get('level'))args.level=p.get('level');
+  if(mode==='browse'&&route.cat==='political_movements'&&!route.flat){
+    for(const k of ['type','read','law','factor','leader'])if(p.get(k))args[k]=p.get(k);
+  }
   if(mode==='browse'&&route.cat==='ideologies'&&!route.flat){
     const read=p.get('read')||'spectrum';
-    args.read=read==='spectrum'?'spectrum':'themes';
+    args.read=['spectrum','design'].includes(read)?read:'themes';
+    if(read==='design'&&p.get('ig'))args.ig=p.get('ig');
     if(read==='spectrum'&&p.get('group'))args.group=p.get('group');
     if(read===args.read)for(const key of ['role','via'])if(p.get(key))args[key]=p.get(key);
   }
@@ -538,6 +564,7 @@ function tree(nodes,x,depth=0){
 function overview(x){
   return `<div class="overview">${x.desc?`<p class="reading desc">${rich(x.desc.text)}</p>`:''}
     ${x.cat==='interest_groups'?partyGuide.groupLink(x.key):''}
+    ${needsGuide.jump(x)}
     ${x.related.length?`<details class="related"><summary>同名定义和相关历史 · ${x.related.length}</summary>${x.related.map(e=>link(e,'',false,catName(e.cat)+' · '+e.key+' · '+e.line)).join('')}</details>`:''}
     ${x.partial?'<p>超长条目只展示部分结构，完整内容请查看原文。</p>':''}
     <div class="subhead"><h4>脚本结构</h4><button class="bare" data-action="branches">${icon('updown',15)}展开 / 收起</button></div>
@@ -546,8 +573,10 @@ function overview(x){
 function entryBody(item) {
   const x=item.result, guided=x.cat==='ideologies'&&ideaGuide.has(x.id);
   const party=x.cat==='parties'&&partyGuide.has(x.id);
-  const tab=item.tab||(guided?'idea':party?'party':'overview');
-  const tabs={...(guided?{idea:'立场解读'}:{}),...(party?{party:'激活与入党'}:{}),overview:'结构',code:'原文',refs:'被引用',text:'本地化'};
+  const movement=x.cat==='political_movements'&&movementGuide.has(x.id);
+  const tab=item.tab||(guided?'idea':party?'party':movement?'movement':'overview');
+  const tabs={...(guided?{idea:'立场解读'}:{}),...(party?{party:'激活与入党'}:{}),
+    ...(movement?{movement:'运动预览'}:{}),overview:'结构',code:'原文',refs:'被引用',text:'本地化'};
   const head=`<div class="entry-top">
     <div class="entry-title">${pic(x.icon,'lg-icon')}<div><div class="name-heading"><h2>${named(x)}</h2>
       ${x.text&&!x.legacyParty?`<button class="bare" data-action="rename">${icon('edit',15)}修正名称</button>`:''}</div>
@@ -558,6 +587,7 @@ function entryBody(item) {
   let body;
   if(tab==='idea')body=ideaGuide.detail(x);
   if(tab==='party')body=partyGuide.detail(item);
+  if(tab==='movement')body=movementGuide.detail(x);
   if(tab==='overview')body=overview(x);
   if(tab==='text')body=`<div class="content">${textSection(x.text,'名称或正文')}${textSection(x.desc,'描述')}${!x.text&&!x.desc?'<p>未找到对应的本地化文本。</p>':''}</div>`;
   if(tab==='code')body=loading();
@@ -574,6 +604,10 @@ async function drawPanel(){
       item.result=await api(item.type,params);
       if(item.type==='entry'&&item.result.cat==='ideologies')await ideaGuide.load();
       if(item.type==='entry'&&item.result.cat==='parties')await partyGuide.prepare(item);
+      if(item.type==='entry'&&item.result.cat==='political_movements'){
+        await movementGuide.load();
+        item.result=movementGuide.summary(item.result);
+      }
     }
     if(seq!==panelID||!panel.open)return;
     const x=item.result;
@@ -622,7 +656,7 @@ function toggleStar(){
 async function click(e){
   const el=e.target.closest('button,[data-group]');
   if(!el){
-    const jump=e.target.closest('.party-jump');
+    const jump=e.target.closest('.party-jump,.needs-jump');
     if(jump&&jump.hash===location.hash)panel.close();
     if(e.target===panel||e.target===popup){
       const b=e.target.getBoundingClientRect();
@@ -714,12 +748,25 @@ async function start(rescan=false){
     meta.nameEdits??={};
     ideaGuide.reset();
     partyGuide.reset();
+    needsGuide.reset();
+    movementGuide.reset();
     Object.assign(approval,meta.approval);Object.assign(stances,meta.stances);
     await render();
-    if(meta.namesError)toast(meta.namesError);
+    if(meta.namesError||meta.variantsError)toast([meta.namesError,meta.variantsError].filter(Boolean).join(' '));
     else if(rescan)toast('已重新读取游戏文件');
   }catch(e){view.innerHTML=errorView(e)}
 }
+const scriptNodes=tree=>tree.map(([k,op,v,line,last,sub])=>({k,op,v,line,last,sub:scriptNodes(sub||[])}));
+async function politicsLimits(){
+  const limits={};
+  for(const row of await listEntries('defines','NPolitics')){
+    if(row.key!=='NPolitics')continue;
+    const entry=await api('entry',{id:row.id});
+    for(const n of scriptNodes(entry.tree))if(n.v)limits[n.k]={...n,fid:row.fid,path:entry.path};
+  }
+  return limits;
+}
+
 // A party's possible members, their affinity and its local names are separate scripts.
 // Use the same ordered, line-numbered trees as the source panel, including repeated keys.
 const partyGuide=(()=>{
@@ -729,7 +776,7 @@ const partyGuide=(()=>{
   const groupLink=(ig,label='查看入党条件')=>meta.cats.parties?
     `<a class="link party-jump" href="${esc(url(ig))}">${icon('ballot',16)}${label}</a>`:'';
   const tail=s=>s.split(':').pop();
-  const nodes=tree=>tree.map(([k,op,v,line,last,sub])=>({k,op,v,line,last,sub:nodes(sub||[])}));
+  const nodes=scriptNodes;
   const find=(arr,key)=>arr.find(n=>n.k===key);
   const sub=(arr,key)=>find(arr,key)?.sub||[];
   const value=(arr,key)=>find(arr,key)?.v||'';
@@ -787,24 +834,16 @@ const partyGuide=(()=>{
       weight,rules:weights(weight?.sub||[]),partial:entry.partial,
       icon:entry.icon||value(sub(tree,'icon'),'default').replace(/^\/+/,''),english:entry.text?.english||''};
   }
-  async function list(cat,q=''){
-    const entries=[];
-    for(let page=0;;page++){
-      const r=await api('search',{cat,q,page});
-      entries.push(...r.items);
-      if(!r.more)return entries;
-    }
-  }
   // Older running readers already expose every required field via entry and resolve.
   async function collect(){
-    const refs=new Map(),words=new Map(),groups=[],parties=[],limits={};
-    for(const g of await list('interest_groups')){
+    const refs=new Map(),words=new Map(),groups=[],parties=[];
+    for(const g of await listEntries('interest_groups')){
       const entry=await api('entry',{id:g.id});
       for(const [key,ref] of Object.entries(entry.links))if(ref.cat==='ideologies')refs.set(key,ref);
       groups.push({...g,base:keys(sub(nodes(entry.tree),'ideologies'))});
       refs.set(g.key,g);
     }
-    for(const row of await list('parties')){
+    for(const row of await listEntries('parties')){
       const entry=await api('entry',{id:row.id});
       for(const [key,ref] of Object.entries(entry.links))refs.set(key,ref);
       const p=parseParty(entry);
@@ -820,11 +859,7 @@ const partyGuide=(()=>{
       p.name=words.get(p.loc)?.name||p.name;
       refs.set(p.key,p);
     }
-    for(const row of await list('defines','NPolitics')){
-      if(row.key!=='NPolitics')continue;
-      const entry=await api('entry',{id:row.id});
-      for(const n of nodes(entry.tree))if(n.v)limits[n.k]={...n,fid:row.fid,path:entry.path};
-    }
+    const limits=await politicsLimits();
     // Link a family like has_paternalist_ideology to its listed starting ideologies.
     const families=new Map();
     for(const [key,ref] of refs){
@@ -1207,6 +1242,559 @@ const partyGuide=(()=>{
     return p?{...x,name:p.name,icon:p.icon,loc:p.loc}:x;
   }
   return {show,prepare,reset,detail,groupLink,updateTrial,summary,has:id=>data?.byId.has(id)};
+})();
+
+// Readers started before /api/needs was added still serve the live JS and CSS.
+// Read their indexed trees once, keeping repeated entries and the original line numbers.
+async function readNeedsFromEntries(){
+  const levels=[],needs=[],goods=Object.create(null);
+  const labels=new Map((await listEntries('','STANDARD_OF_LIVING_LEVEL_','loc')).map(t=>[t.key,t.name]));
+  for(const row of await listEntries('buy_packages')){
+    const level=/^wealth_(\d+)$/.exec(row.key)?.[1];
+    if(!level)continue;
+    const {tree,path}=await api('entry',{id:row.id});
+    const items=tree.find(([k])=>k==='goods')?.[5]||[];
+    const amounts=Object.fromEntries(items.filter(([k,,v])=>k&&v&&Number.isFinite(+v)).map(([k,,v])=>[k,+v]));
+    const text=labels.get('STANDARD_OF_LIVING_LEVEL_'+level)||'';
+    levels.push({...row,level:+level,path,amounts,label:text.replace(/@[\w.]+!/g,'').trim(),
+      icon:meta.icons[text.match(/@([\w.]+)!/)?.[1]]});
+  }
+  levels.sort((a,b)=>a.level-b.level);
+  for(const row of await listEntries('pop_needs')){
+    const {tree,text}=await api('entry',{id:row.id});
+    const entries=[];
+    for(const [key,,,,,fields] of tree){
+      if(key!=='entry'||!fields)continue;
+      const f=Object.fromEntries(fields.map(([k,,v])=>[k,v]));
+      const number=v=>v&&Number.isFinite(+v)?+v:null;
+      if(f.goods)entries.push({goods:f.goods,weight:number(f.weight),min:number(f.min_supply_share),max:number(f.max_supply_share)});
+    }
+    needs.push({...row,entries,english:text?.english,default:tree.find(([k])=>k==='default')?.[2]});
+  }
+  for(const row of await listEntries('goods'))goods[row.key]=row;
+  return {levels,needs,goods};
+}
+
+const needsGuide=(()=>{
+  let pending,weights=false;
+  function reset(){pending=null}
+  const url=(level,q=route.q)=>'#browse?'+new URLSearchParams({cat:'pop_needs',...(level?{level}:{}),...(q?{q}:{})});
+  function jump(x){
+    if(!meta.cats.pop_needs)return '';
+    const level=x.cat==='buy_packages'&&/^wealth_(\d+)$/.exec(x.key)?.[1];
+    if(!level&&!['goods','pop_needs'].includes(x.cat))return '';
+    const target=level?url(level,''):url(null,x.key);
+    const label=level?'查看本级人群需求':x.cat==='goods'?'查看可满足的需求':'查看适用等级与商品';
+    return `<a class="link needs-jump" href="${esc(target)}">${icon('basket',16)}${label}</a>`;
+  }
+  // Consecutive levels can share a name but differ in which needs are present.
+  function ranges(levels,byLabel=false){
+    const result=[];
+    for(const x of levels){
+      const last=result.at(-1);
+      if(last&&last.end+1===x.level&&(!byLabel||last.label===x.label))last.end=x.level;
+      else result.push({start:x.level,end:x.level,label:x.label,icon:x.icon});
+    }
+    return result;
+  }
+  const rangeText=({start,end})=>start===end?String(start):start+'–'+end;
+  function prepare({levels,needs,goods}){
+    const rows=needs.map(n=>{
+      const spans=ranges(levels.filter(x=>x.amounts[n.key]>0));
+      const items=n.entries.map(e=>({...e,item:goods[e.goods]||{key:e.goods,name:e.goods}}));
+      return {...n,spans,items};
+    }).sort((a,b)=>(a.spans[0]?.start??Infinity)-(b.spans[0]?.start??Infinity));
+    return {levels,bands:ranges(levels,true),rows};
+  }
+  function levelPicker(levels,bands,current){
+    const band=(level,label,src,caption,active)=>`
+      <a href="${esc(url(level))}" ${active?'aria-current="true"':''} title="${esc(level?'查看'+label+'的第 '+level+' 级':'查看全部需求组')}">
+        <strong>${pic(src,'mini')||icon('basket',18)}${esc(label)}</strong><small>${caption}</small></a>`;
+    const index=levels.indexOf(current);
+    const step=(delta,name,glyph)=>{
+      const x=levels[index+delta];
+      return `<button class="bare" aria-label="${name}" ${x?'data-needs-level="'+x.level+'"':'disabled'}>${icon(glyph,16)}</button>`;
+    };
+    return `<div class="needs-picker">
+      <div class="needs-selector"><label for="needs-level">生活水平</label>
+        ${step(-1,'上一级','back')}
+        <select id="needs-level"><option value="">全部等级</option>${levels.map(x=>
+          `<option value="${x.level}" ${current===x?'selected':''}>${x.level} 级 ${esc(x.label)}</option>`).join('')}</select>
+        ${step(1,'下一级','arrow')}
+      </div>
+      ${current?sourceLink(current,'本级需求原文'):''}
+      <a class="bare" href="#browse?cat=pop_needs&amp;flat=1">${icon('code',15)}脚本列表</a>
+    </div>
+    <div class="sheet needs-bands" aria-label="生活水平档位">
+      ${band(null,'全部','',ranges(levels).map(rangeText).join('、'),!current)}
+      ${bands.map(b=>band(b.start,b.label||'未命名',b.icon,rangeText(b),current?.level>=b.start&&current.level<=b.end)).join('')}
+    </div>`;
+  }
+  function spanBar(spans,levels){
+    if(!spans.length)return '<span class="muted">未列入</span>';
+    const first=levels[0].level, count=levels.at(-1).level-first+1;
+    const tracks=spans.map(({start,end})=>
+      `<span style="left:${100*(start-first)/count}%;width:${100*(end-start+1)/count}%"></span>`).join('');
+    return `<div>${spans.map(rangeText).join('、')} 级</div><div class="needs-track" aria-hidden="true">${tracks}</div>`;
+  }
+  function good(e,match){
+    const title=[e.goods];
+    if(e.weight!=null)title.push('基础权重 '+e.weight);
+    if(e.min!=null)title.push('供给份额下限 '+num(100*e.min)+'%');
+    if(e.max!=null)title.push('供给份额上限 '+num(100*e.max)+'%');
+    return `<button class="link needs-good ${match(e.item)?'needs-match':''}" ${refAttr(e.item)} title="${esc(title.join('\n'))}">
+      ${pic(e.item.icon,'mini')}<span>${named(e.item)}
+      <small>${e.weight==null?'权重未列':'权重 '+num(e.weight)}</small></span></button>`;
+  }
+  function draw({levels,bands,rows}){
+    const level=new URLSearchParams(location.hash.split('?')[1]).get('level');
+    const current=levels.find(x=>String(x.level)===level);
+    const total=current?Object.values(current.amounts).reduce((sum,n)=>sum+n,0):0;
+    const q=route.q.toLowerCase();
+    const exact=rows.some(n=>n.key===q||n.items.some(e=>e.goods===q));
+    const match=x=>q&&(exact?x.key===q:[nameText(x.loc||x.key,x.name),x.key,x.english||x.key.replaceAll('_',' ')]
+      .some(v=>v.toLowerCase().includes(q)));
+    const active=rows.filter(n=>!current||current.amounts[n.key]>0);
+    const visible=active.filter(n=>!q||match(n)||n.items.some(e=>match(e.item)));
+    const count=new Set(visible.flatMap(n=>n.items.map(e=>e.goods))).size;
+    function row(n){
+      const main=n.items.find(e=>e.goods===n.default);
+      const others=n.items.filter(e=>e!==main);
+      const amount=current?.amounts[n.key];
+      const share=total?amount/total*100:0;
+      return `<tr data-need="${esc(n.key)}">
+        <th scope="row">${link(n,match(n)?'needs-match':'')}</th>
+        <td class="needs-range">${spanBar(n.spans,levels)}</td>
+        ${current?`<td class="needs-value"><b>${num(amount)}</b><small>${share>0&&share<.1?'&lt;0.1':share.toFixed(1)}%</small></td>`:''}
+        <td class="needs-default">${main?good(main,match):'—'}</td>
+        <td class="needs-other"><div>${others.map(e=>good(e,match)).join('')||
+          `<small class="muted">${main?'仅默认商品':'未找到商品条目'}</small>`}</div></td>
+      </tr>`;
+    }
+    view.innerHTML=`<div class="needs-page">
+      <section class="hero compact"><div class="headline"><h1>人群需求</h1><code>pop_needs</code></div>
+        <p>按财富等级查看基础需求。同组商品可以互相替代，点击名称可查阅脚本。</p></section>
+      ${levelPicker(levels,bands,current)}
+      <div class="needs-summary">
+        <div>${q?'匹配 ':''}<b>${visible.length}</b> 组需求 <span>·</span> <b>${count}</b> 种商品
+          ${current?`<span>·</span> 本级需求总值 <b>${num(total)}</b>`:''}</div>
+        ${q?`<a class="link" href="${esc(url(current?.level,''))}">清除搜索</a>`:''}
+        <label><input type="checkbox" id="needs-weights" ${weights?'checked':''}>显示商品权重</label>
+      </div>
+      <p class="needs-weight-note">基础权重影响组内商品的选择。实际消费比例还受市场供给、痴迷和禁忌等因素影响。</p>
+      <div class="sheet">
+        <table class="needs-table ${current?'needs-selected':''}" aria-label="各需求组及可用商品">
+          <thead><tr><th>需求组</th><th>适用等级</th>${current?'<th>需求值 / 占比</th>':''}
+          <th>默认商品</th><th>其他可用商品</th></tr></thead>
+          <tbody>${visible.map(row).join('')}</tbody>
+        </table>
+        ${visible.length?'':`<div class="empty">未找到匹配的需求组。${current?`<a class="link" href="${esc(url())}">查看全部等级</a>`:''}</div>`}
+      </div>
+      <p class="footnote">${icon('help',15)}<span>财富等级决定购买包，实际生活水平还受其他修正影响。${current?'占比按各组需求值占本级总值计算。':'点击档名查看该档第一级，或用下拉框选择具体等级。'}</span></p>
+    </div>`;
+  }
+  view.addEventListener('change',e=>{
+    if(e.target.id==='needs-level')location.hash=url(e.target.value);
+    if(e.target.id==='needs-weights')weights=e.target.checked;
+  });
+  view.addEventListener('click',e=>{
+    const step=e.target.closest('[data-needs-level]');
+    if(step)location.hash=url(step.dataset.needsLevel);
+  });
+  async function show(seq){
+    query.placeholder='搜索需求组、商品名称或脚本键';
+    if(!pending)view.innerHTML=loading('正在读取财富等级和人群需求…');
+    const task=pending??=(meta.needsApi?api('needs'):readNeedsFromEntries()).then(prepare);
+    try{
+      const data=await task;
+      if(seq===requestID)draw(data);
+    }catch(e){
+      if(pending===task)reset();
+      throw e;
+    }
+  }
+  return {show,reset,jump};
+})();
+
+function movementConditions(nodes,ref){
+  const flags={
+    country_has_voting_franchise:'有投票权',has_council_republic_law:'实行委员会共和制或其变体',
+    country_has_laws_in_need_of_critical_modernization:'有急需现代化的法律',country_has_laws_in_need_of_modernization:'有待现代化的法律',
+    country_should_exclusively_focus_on_modernization:'须专注于现代化',had_reformist_socialism_victory:'改良派社会主义获胜',
+    country_has_german_national_movement:'有德意志民族运动且主流文化符合要求',country_has_italian_national_movement:'有意大利民族运动且主流文化符合要求',
+    country_has_yugoslav_national_movement:'有南斯拉夫民族运动且主流文化符合要求',country_has_meiji_restoration_movement:'日本已有明治维新运动',
+    is_slave_state:'是蓄奴地区',is_subject:'是附属国',country_is_colonial_or_company:'是殖民地或公司国家',
+    has_recently_removed_cossack_host:'近期移除过哥萨克军团',state_is_homeland_of_indian_cultures:'是印度文化的本土'
+  };
+  const negative={country_has_voting_franchise:'没有投票权',country_has_laws_in_need_of_critical_modernization:'没有急需现代化的法律',
+    country_has_laws_in_need_of_modernization:'没有待现代化的法律',country_should_exclusively_focus_on_modernization:'无需专注于现代化'};
+  const labels={
+    'scope:religion':'运动宗教','scope:political_movement.religion':'运动宗教','scope:culture':'运动文化',
+    'scope:political_movement.culture':'运动文化','root.culture':'该人群文化','owner.religion':'国教',
+    'root.owner':'所属国家',owner:'所属国家',root:'本国'
+  };
+  const scopes={culture:'文化',religion:'宗教',state:'所在地区',capital:'首都',owner:'所属国家',root:'本国',
+    state_region:'所属地域','scope:political_movement':'该运动'};
+  const quantifiers={any_scope_state:'地区',any_scope_pop:'人群',any_scope_culture:'文化',
+    any_political_movement:'政治运动',any_primary_culture:'主流文化'};
+  const prefixes={has_technology_researched:'已研究',has_law:'实行',is_pop_type:'职业为',religion:'信仰',
+    culture:'文化为',has_discrimination_trait_group:'特质组为',has_discrimination_trait:'具有特质',
+    is_in_geographic_region:'位于',state_region:'地区为',is_involved_in_journal_entry:'参与日志',
+    country_has_primary_culture:'主流文化含',has_building:'建有',pop_employment_building:'受雇于',
+    pop_employment_building_group:'受雇于建筑组',civil_war_origin_country:'内战起源国为',is_political_movement_type:'类型为'};
+  const val=v=>Object.hasOwn(labels,v)?labels[v]:ref(v.replace(/^(c|cu|ig|rel|law_type|pop_type|s|ideology):/,''));
+  const cmp=({op,v},pct=false)=>{
+    const sign=({'<=':'≤','>=':'≥','!=':'≠'})[op]||esc(op);
+    const value=pct&&v&&Number.isFinite(+v)?Number((+v*100).toFixed(6))+'%':val(v);
+    return ' '+sign+' '+value;
+  };
+  const group=(list,logic='AND',nested=false)=>{
+    const either=logic==='OR'||logic==='NOR';
+    const body=list.map(n=>format(n,list.length>1)).join(either?' 或 ':' 且 ');
+    if(logic==='NOR'||logic==='NAND'||logic==='NOT')return '不满足（'+body+'）';
+    return nested&&list.length>1?'（'+body+'）':body;
+  };
+  function format(n,nested){
+    const {k,op,v,sub}=n;
+    if(['OR','AND','NOR','NAND','NOT'].includes(k)){
+      const first=sub[0];
+      if(k==='NOT'&&sub.length===1){
+        if(first.k.startsWith('c:')&&first.v==='this')return '国家并非'+ref(first.k.slice(2));
+        if(first.k==='any_political_movement'&&first.sub.length===1){
+          const test=first.sub[0],types=test.k==='OR'?test.sub:[test];
+          if(types.length&&types.every(t=>t.k==='is_political_movement_type'))return '尚无'+types.map(t=>val(t.v)).join('、');
+        }
+      }
+      if(first&&['OR','NOR','NOT'].includes(k)&&(k!=='NOT'||sub.length===1)&&
+        sub.every(x=>x.k===first.k&&x.op==='='&&x.v)){
+        const neg=k!=='OR',values=sub.map(x=>val(x.v)).join(neg?'、':'或');
+        const names=!neg&&nested&&sub.length>1?'（'+values+'）':values;
+        if(first.k==='is_pop_type')return (neg?'排除':'职业为')+names;
+        if(first.k==='has_law_or_variant')return (neg?'未实行':'实行')+names+'（含变体）';
+        if(first.k==='country_has_primary_culture')return (neg?'主流文化不含':'主流文化含')+names;
+        if(first.k==='has_technology_researched'&&neg)return '未研究'+names;
+        if(first.k==='religion'&&!neg)return '信仰'+names;
+        if(first.k==='has_variable'&&neg)return '无变量 '+names;
+      }
+      return group(sub,k,nested);
+    }
+    if(Object.hasOwn(quantifiers,k)){
+      const count=sub.find(x=>x.k==='count');
+      const body=group(sub.filter(x=>x!==count));
+      return (count?'符合条件的'+quantifiers[k]+'数量'+cmp(count):'存在'+quantifiers[k])+(body?'（'+body+'）':'');
+    }
+    if(k.startsWith('ig:')&&sub.length)return ref(k.slice(3))+group(sub,'AND',true);
+    if(Object.hasOwn(scopes,k)&&sub.length)return scopes[k]+'（'+group(sub)+'）';
+    if(sub.length===2){
+      const target=sub.find(x=>x.k==='target'),value=sub.find(x=>x.k==='value');
+      if(target&&value){
+        if(/^(culture|religion|pop_type)_percent_(state|country)$/.test(k))
+          return (k.endsWith('_state')?'本地区':'全国')+val(target.v)+'人口占比'+cmp(value,true);
+        if(k==='cultural_acceptance_base')return val(target.v)+'基础接纳度'+cmp(value);
+      }
+    }
+    const fervor=k.match(/^cu:([\w-]+)\.culture_current_fervor$/);
+    if(fervor||k==='culture_current_fervor')return (fervor?ref(fervor[1]):'文化')+'热情'+cmp(n);
+    if(k==='pop_acceptance')return '人群接纳度'+cmp(n);
+    if(['=','?='].includes(op)&&v){
+      if(Object.hasOwn(prefixes,k))return prefixes[k]+val(v);
+      if(k==='has_law_or_variant')return '实行'+val(v)+'（含变体）';
+      if(k==='has_variable'||k==='has_global_variable')return (k==='has_variable'?'有变量 ':'有全局变量 ')+val(v);
+      if(k==='is_primary_culture_of')return '是'+val(v)+'主流文化';
+      if(k==='is_state_religion')return '是'+val(v)+'国教';
+      if(k==='is_homeland')return '是'+val(v)+'的本土';
+      if(k==='country_tier')return '国家等级为'+(v==='empire'?'帝国':ref('country_tier_'+v));
+      if(k==='exists')return val(v)+'存在';
+      if(k.startsWith('c:')&&['this','top_overlord'].includes(v))return (v==='this'?'国家为':'最高宗主国为')+ref(k.slice(2));
+      if(['yes','no'].includes(v)){
+        if(k==='is_marginal')return v==='yes'?'处于边缘地位':'未被边缘化';
+        if(k==='ig_counts_as_marginal')return v==='yes'?'视作边缘集团':'不视作边缘集团';
+        if(v==='no'&&Object.hasOwn(negative,k))return negative[k];
+        if(Object.hasOwn(flags,k))return v==='yes'?flags[k]:'不满足（'+flags[k]+'）';
+      }
+    }
+    return '<code>'+esc([k,op,v].join(' ').trim())+'</code>'+(sub.length?' { '+sub.map(x=>format(x,true)).join('，')+' }':'');
+  }
+  return group(nodes);
+}
+
+// Use the same ordered entry trees on a reader that is already running.
+async function readMovementsFromEntries(){
+  async function entries(cat){
+    const rows=[];
+    for(const item of await listEntries(cat)){
+      if(item.key.startsWith('@'))continue;
+      const {tree,path,links,text}=await api('entry',{id:item.id});
+      rows.push({...item,path,tree,links,english:text?.english||''});
+    }
+    return rows;
+  }
+  const movements=await entries('political_movements');
+  const categories=await entries('political_movement_categories');
+  const factors=await entries('political_movement_pop_support');
+  const hint=f=>f.tree.find(([k])=>k==='name')?.[2];
+  const keys=[...movements.flatMap(m=>[m.key+'_short',m.key+'_name']),...factors.map(hint)].filter(Boolean);
+  const labels=new Map();
+  for(let i=0;i<keys.length;i+=50){
+    const items=keys.slice(i,i+50).map(k=>['loc',k]);
+    for(const x of await api('resolve',{items:JSON.stringify(items)}))if(x.name!==x.key)labels.set(x.key,x.name);
+  }
+  for(const m of movements){
+    m.short=labels.get(m.key+'_short');
+    m.alias=labels.get(m.key+'_name');
+  }
+  for(const f of factors)f.label=labels.get(hint(f))||hint(f)||f.name;
+  return {movements,categories,factors};
+}
+
+const movementGuide=(()=>{
+  const cat='political_movements';
+  const titles={ideological:'意识形态',religious:'宗教',cultural:'文化',cultural_majority:'文化多数派',pan_national:'泛民族'};
+  const url=args=>'#browse?'+new URLSearchParams({cat,...args});
+  const params=()=>new URLSearchParams(location.hash.split('?')[1]);
+  const unique=list=>[...new Set(list)];
+  const shortKey=k=>k.replace(/^movement_category_/,'');
+  const title=x=>nameText(x.loc||x.key,x.name);
+  const field=(nodes,key)=>nodes.find(n=>n.k===key);
+  const list=n=>unique((n?.sub||[]).filter(c=>!c.k).map(c=>c.v));
+  const section=(entry,n,text)=>n?sourceLink({fid:entry.fid,path:entry.path,line:n.line,last:n.last},text||'第 '+n.line+' 行'):'';
+  const plain=text=>text&&!text.includes('[')?text:'';
+  function* walk(nodes){
+    for(const n of nodes){
+      yield n;
+      yield* walk(n.sub);
+    }
+  }
+  let data,pending;
+  function reset(){data=pending=null}
+
+  function prepare(raw,limits){
+    const ideas=ideaGuide.positions(),categories=new Map(),factors=new Map();
+    for(const c of raw.categories){
+      const nodes=scriptNodes(c.tree),value=k=>field(nodes,k)?.v;
+      const type=shortKey(c.key);
+      const identity=value('minimum_support_is_within_identity')==='yes';
+      categories.set(c.key,{...c,type,name:titles[type]||c.name,order:+value('sorting_order')||99,
+        create:value('minimum_support_to_create'),maintain:value('minimum_support_to_maintain'),
+        scope:identity&&value('religious_identity')==='yes'?'同宗教人群':identity&&value('cultural_identity')==='yes'?'同文化人群':'全国'});
+    }
+    for(const f of raw.factors){
+      const visible=field(scriptNodes(f.tree),'visible')?.sub||[];
+      const conditional=visible.some(n=>n.k!=='always'||n.v!=='yes');
+      factors.set(f.key,{...f,name:f.label,conditional});
+    }
+    function movement(x){
+      const fields=Object.fromEntries(scriptNodes(x.tree).map(n=>[n.k,n]));
+      const catKey=fields.category?.v||'';
+      const type=shortKey(catKey);
+      if(!categories.has(catKey))categories.set(catKey,{key:catKey,name:titles[type]||type||'未分类',type,order:99});
+      const category=categories.get(catKey);
+      const idea=k=>ideas.byKey.get(k)||x.links[k]||{key:k,name:k};
+      const core=fields.ideology?.v?idea(fields.ideology.v):null;
+      const leaders=list(fields.character_ideologies).map(idea);
+      const hints=list(fields.pop_support_factors).map(k=>factors.get(k)||{key:k,name:k});
+      const changes=[...walk(fields.on_created?.sub||[])];
+      const variants=unique(changes.filter(n=>n.k==='set_core_ideology'&&n.v&&n.v!==core?.key).map(n=>n.v)).map(idea);
+      const altersLeaders=changes.some(n=>['add_character_ideology','remove_character_ideology'].includes(n.k));
+      const name=plain(x.name)||(x.short?x.short+'运动':x.key);
+      const alias=plain(x.alias);
+      const laws=Object.keys(core?.positions||{}).map(k=>ideas.laws[k]);
+      const {id,key,loc,fid,path,english,short,links}=x;
+      return {id,key,loc,fid,path,english,short,name,alias:alias===name?'':alias,links,fields,category,
+        icon:x.icon||core?.icon||category.icon,core,leaders,hints,variants,altersLeaders,laws};
+    }
+    const items=raw.movements.map(movement);
+    const types=[...categories.values()].filter(c=>items.some(m=>m.category===c)).sort((a,b)=>a.order-b.order);
+    const used=k=>[...new Map(items.flatMap(m=>m[k]).map(x=>[x.key,x])).values()];
+    return {items,types,ideas,limits,byKey:new Map(items.map(m=>[m.key,m])),byId:new Map(items.map(m=>[m.id,m])),
+      laws:used('laws'),leaders:used('leaders'),hints:used('hints')};
+  }
+  async function load(){
+    if(data)return;
+    // These queries use the same in-memory SQLite connection on the reader.
+    const task=pending??=(async()=>{
+      await ideaGuide.load();
+      const raw=await (meta.movementsApi?api('movements'):readMovementsFromEntries());
+      return prepare(raw,await politicsLimits());
+    })();
+    try{
+      const result=await task;
+      if(task===pending)data=result;
+    }finally{if(task===pending)pending=null}
+  }
+  function summary(entry){
+    const m=data?.byId.get(entry.id);
+    return m?{...entry,name:m.name,icon:m.icon}:entry;
+  }
+  function conditions(m,n,links=false){
+    if(!n?.sub.length)return '未单列条件';
+    const ref=key=>{
+      const x=data.byKey.get(key)||m.links[key];
+      if(!x||x.key===x.name&&!personalName(key))return esc(key);
+      return links?link(x):named(x);
+    };
+    return movementConditions(n.sub,ref);
+  }
+  function filters(){
+    const p=params();
+    const state=route.q?{q:route.q}:{};
+    if(data.types.some(c=>c.type===p.get('type')))state.type=p.get('type');
+    if(p.get('read')==='support'){
+      state.read='support';
+      if(data.hints.some(f=>f.key===p.get('factor')))state.factor=p.get('factor');
+      if(data.leaders.some(i=>i.key===p.get('leader')))state.leader=p.get('leader');
+    }else if(data.laws.some(l=>l.key===p.get('law')))state.law=p.get('law');
+    return state;
+  }
+  function matches(m,q){
+    if(!q)return true;
+    const contains=x=>[x.key,title(x),x.english].some(v=>v?.toLowerCase().includes(q));
+    return [m,m.category,m.core,...m.variants,...m.leaders,...m.hints,...m.laws].some(x=>x&&contains(x))||
+      [m.alias,m.short].some(s=>s?.toLowerCase().includes(q))||
+      [...walk(m.fields.creation_trigger?.sub||[])].some(n=>{
+        const key=(n.v||n.k).split(':').at(-1);
+        return key.toLowerCase().includes(q)||m.links[key]&&contains(m.links[key]);
+      });
+  }
+  function choices(items,key){
+    return items.map(x=>`<option value="${esc(x.key)}" ${key===x.key?'selected':''}>${esc(title(x))}</option>`).join('');
+  }
+  function tools(state,shown){
+    const {type,read,law,factor,leader}=state;
+    const tab=(name,label)=>{
+      const args={...state};
+      delete args.law;delete args.leader;delete args.factor;delete args.read;
+      if(name)args.read=name;
+      return `<a class="${read===name?'selected':''}" href="${esc(url(args))}">${label}</a>`;
+    };
+    const category=c=>{
+      const args={...state};
+      if(c)args.type=c.type;else delete args.type;
+      const count=c?data.items.filter(m=>m.category===c).length:data.items.length;
+      return `<a href="${esc(url(args))}" ${type===c?.type?'aria-current="true"':''}>
+        ${c?pic(c.icon,'mini'):icon('movement',17)}${c?esc(c.name):'全部'}<small>${count}</small></a>`;
+    };
+    const optionList=(key,caption,list,selected)=>`<select data-mv-filter="${key}" aria-label="${caption}">
+      <option value="">全部${caption}</option>${choices(list,selected)}</select>`;
+    const groups=Object.entries(data.ideas.topics).map(([key,t])=>{
+      const items=data.laws.filter(x=>x.group===key);
+      return items.length?`<optgroup label="${esc(nameText(key,t.name))}">${choices(items,law)}</optgroup>`:'';
+    });
+    return `<div class="guide-bar mv-bar">
+      <div class="tabs">${tab(undefined,'主张与成立条件')}${tab('support','人群与领袖')}</div>
+      <a class="bare" href="${esc(url({flat:1}))}">${icon('code',15)}脚本列表</a></div>
+      <div class="mv-categories">${category()}${data.types.map(category).join('')}</div>
+      <div class="mv-tools">
+        ${read?optionList('factor','支持提示',data.hints,factor)+optionList('leader','领袖立场',data.leaders,leader):
+        `<label>对照法律 <select data-mv-filter="law" aria-label="对照法律"><option value="">主张选例</option>${groups.join('')}</select></label>`}
+        ${type||law||leader||factor||route.q?`<a class="link" href="${esc(url(read?{read}:{}))}">清除筛选</a>`:''}
+        <span>${shown} 种运动</span>
+      </div>`;
+  }
+  function lawPreview(m,law){
+    if(!m.laws.length)return '<span class="muted">未单列表态</span>';
+    const positions=m.core.positions;
+    const rank=l=>data.ideas.levels.indexOf(positions[l.key][0]);
+    // Break ties with the laws checked for creation, then prefer a matching policy group.
+    const checks=new Set([...walk(m.fields.creation_trigger?.sub||[])].filter(n=>
+      n.k==='has_law'||n.k==='has_law_or_variant').map(n=>n.v.split(':').at(-1)));
+    const issues=new Set(m.laws.filter(l=>checks.has(l.key)).map(l=>l.group));
+    const score=l=>Number(issues.has(l.group))+Number(checks.has(l.key));
+    const ranked=[...m.laws].sort((a,b)=>rank(a)-rank(b)||score(b)-score(a));
+    const pos=ranked.find(l=>rank(l)<2);
+    const neg=ranked.filter(l=>rank(l)>2).sort((a,b)=>rank(b)-rank(a)||score(b)-score(a)||
+      Number(b.group===pos?.group)-Number(a.group===pos?.group))[0];
+    const examples=[pos,neg].filter(Boolean);
+    const selected=law?[data.ideas.laws[law]]:examples.length?examples:ranked.slice(0,1);
+    return selected.map(l=>`<div class="mv-law">${data.ideas.position(m.core,l.key)}${link(l,'',true)}</div>`).join('');
+  }
+  function hints(m,selected){
+    return m.hints.map(h=>`<button ${refAttr(h)} class="mv-hint ${selected===h.key?'mv-found':''}"
+      title="${esc(h.key)}${h.conditional?' · 满足条件时显示':''}">${named(h)}${h.conditional?'<sup>＊</sup>':''}</button>`).join('')||'<span class="muted">未列出</span>';
+  }
+  function leaders(m,selected){
+    return m.leaders.map(x=>link(x,x.key===selected?'mv-found':'',true)).join('')||'<span class="muted">未列出</span>';
+  }
+  function row(m,state){
+    const head=`<button class="mv-name" data-entry="${m.id}" title="${esc(m.key)}">
+      ${pic(m.icon,'mv-icon')||icon('movement',30)}<span><strong>${named(m)}</strong>
+      <small>${esc(m.category.name)}${m.core?' · '+named(m.core):''}</small></span></button>`;
+    const fields=state.read?`<div class="mv-hints">${hints(m,state.factor)}</div>
+      <div class="mv-leaders">${leaders(m,state.leader)}</div>`:
+      `<div class="mv-laws">${lawPreview(m,state.law)}</div>
+      <div class="mv-creation">${conditions(m,m.fields.creation_trigger)}</div>`;
+    return `<article class="mv-row" data-movement="${esc(m.key)}">${head}${fields}
+      <button class="bare mv-more" data-entry="${m.id}" aria-label="查看${esc(title(m))}详情">${icon('right',17)}</button></article>`;
+  }
+  async function show(seq){
+    if(!data)view.innerHTML=loading('正在整理政治运动和法律主张…');
+    await load();
+    if(seq!==requestID)return;
+    const state=filters();
+    const {type,read,law,leader,factor}=state;
+    query.placeholder='搜索运动、法律、立场、人群提示或成立条件中的科技';
+    const items=data.items.filter(m=>(!type||type===m.category.type)&&(!law||m.core?.positions?.[law])&&
+      (!factor||m.hints.some(f=>f.key===factor))&&(!leader||m.leaders.some(l=>l.key===leader))&&matches(m,route.q.toLowerCase()));
+    if(law){
+      const rank=m=>data.ideas.levels.indexOf(m.core.positions[law][0]);
+      items.sort((a,b)=>rank(a)-rank(b));
+    }
+    const note=read?'＊ 表示该提示有显示条件。支持资格和权重另有判定。受施压集团的新领袖可能获得右栏中的立场。':
+      law?'仅列默认核心立场直接表态的运动，按支持到反对排序。点击态度可核对原文。':
+      '选例各取一项支持和反对最强的法律。同档优先展示成立条件涉及的法律及法律组。点击态度可核对原文。';
+    view.innerHTML=`<section class="hero compact mv-title"><div class="headline"><h1>政治运动</h1><code>political_movements</code></div>
+      <p>${data.items.length} 种运动 · ${data.types.length} 个类别　点击运动名称查看成立与解散条件、人群支持和完整法律立场。</p></section>
+      ${tools(state,items.length)}
+      <section class="sheet mv-list ${read?'mv-support':''}">
+        <div class="mv-row mv-head"><span>运动与默认立场</span>${read?'<span>人群支持提示</span><span>领袖立场候选</span>':
+        `<span>${law?'法律态度':'法律主张选例'}</span><span>成立条件</span>`}</div>
+        ${items.map(m=>row(m,state)).join('')||`<div class="empty">没有匹配的政治运动。<a class="link" href="${url({})}">查看全部</a></div>`}
+      </section>
+      <p class="footnote">${icon('help',15)}<span>${note}</span></p>`;
+  }
+  function detail(x){
+    const m=data.byId.get(x.id),f=m.fields,c=m.category;
+    const src=(key,label)=>section(m,f[key],label);
+    const percent=v=>v&&Number.isFinite(+v)?num(+v*100)+'%':'未列出';
+    const grace=data.limits.MOVEMENT_MIN_SUPPORT_GRACE_MONTHS;
+    const pressure=data.limits.IG_INFLUENCING_MOVEMENT_MIN_SUPPORTING_CLOUT;
+    const line=(caption,key,body)=>`<div class="mv-rule"><b>${caption}</b><div>${body}</div>${src(key)}</div>`;
+    const entry=(caption,key)=>line(caption,key,conditions(m,f[key],true));
+    const policies=m.core?.positions?data.ideas.positionBlocks(m.core):'';
+    const branches=['revolution','secession'].filter(k=>f[k]).map(k=>src(k,k==='revolution'?'革命条件':'分离条件'));
+    const extra=[['culture_selection_trigger','文化选择'],['religion_selection_trigger','宗教选择'],
+      ['creation_weight','成立权重'],['on_created','成立效果'],['on_disbanded','解散效果']].filter(([k])=>f[k]?.sub.length||f[k]?.v);
+    return `<section class="mv-detail">
+      <div class="mv-meta">${link(c,'',true,c.name)}${m.alias?`<span>游戏内名称 · ${esc(m.alias)}</span>`:''}
+        ${c.scope?`<span>${c.scope}预计支持度</span><span>成立 ≥ <b>${percent(c.create)}</b></span><span>维持 ≥ <b>${percent(c.maintain)}</b></span>`:''}
+      </div>
+      <div class="mv-rules">
+        ${line('默认立场','ideology',link(m.core,'',true)||'未指定')}
+        ${m.variants.length?line('成立时可改为','on_created',m.variants.map(v=>link(v,'',true)).join('、')):''}
+        ${entry('成立条件','creation_trigger')}${entry('解散条件','disband_trigger')}
+      </div>
+      <div class="mv-links">${extra.map(([key,label])=>src(key,label)).join('')}</div>
+      <p>维持门槛在新运动的${grace?sourceLink(grace,grace.v+' 个月宽限期'):'宽限期'}后检查。具体运动还可能受事件和其他脚本影响。</p>
+      <div class="subhead"><h4>人群支持</h4>${src('pop_support_weight','人群支持权重')}</div>
+      <div class="mv-rules">${entry('支持资格','pop_support_trigger')}
+        ${line('游戏提示','pop_support_factors',`<div class="mv-hints">${hints(m)}</div>`)}</div>
+      <p>＊ 表示该提示有显示条件。提示仅供参考，实际支持还取决于资格和权重。</p>
+      <div class="subhead"><h4>受施压集团的领袖立场</h4>${src('character_ideologies')}</div>
+      <div class="mv-leaders">${leaders(m)}</div>
+      <p>${pressure?`支持运动的人群占集团政治力量的比例超过${sourceLink(pressure,percent(pressure.v))}时，集团会受到施压。`:''}受施压集团的新领袖可能持有上述立场。${m.altersLeaders?'成立时还可能调整候选名单。':''}</p>
+      <div class="mv-links">${src('character_support_trigger','煽动者支持条件')}${src('character_support_weight','煽动者支持权重')}${branches.join('')}</div>
+      <div class="subhead"><h4>默认立场的法律态度 · ${m.laws.length}</h4><small>点击态度查看来源</small></div>
+      ${policies?`<div class="position-grid">${policies}</div>`:'<p>未单列法律态度。</p>'}
+    </section>`;
+  }
+  view.addEventListener('change',e=>{
+    const key=e.target.dataset.mvFilter;
+    if(!key)return;
+    const args=filters();
+    if(e.target.value)args[key]=e.target.value;else delete args[key];
+    navigate('browse',{cat,...args});
+  });
+  return {show,load,reset,summary,detail,has:id=>data?.byId.has(id)};
 })();
 
 start();

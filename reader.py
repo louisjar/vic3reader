@@ -18,10 +18,12 @@ from urllib.parse import parse_qs, urlsplit
 
 from vic3.compare import Model
 from vic3.dds import png
-from vic3.ideologies import guide
+from vic3.ideologies import VariantBindings, guide
 from vic3.index import Changed, Index
 from vic3.library import Library
+from vic3.movements import guide as movement_guide
 from vic3.names import EditConflict, NameEdits
+from vic3.needs import guide as needs_guide
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT = r"F:\steam\steamapps\common\Victoria 3"
@@ -53,9 +55,13 @@ def api(lib, route, args):
     cat = args.get("cat", "")[:120]
     page = number("page")
     if route == "/api/meta":
-        return lib.meta()
+        return dict(lib.meta(), needsApi=True, movementsApi=True)
     if route == "/api/ideas":
         return guide(lib)
+    if route == "/api/needs":
+        return needs_guide(lib)
+    if route == "/api/movements":
+        return movement_guide(lib)
     if route == "/api/compare":
         tag = args.get("tag", "SPA").upper()
         variables = re.findall(r"\w+", args.get("vars", "")[:400])
@@ -110,10 +116,11 @@ class Server(ThreadingHTTPServer):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
 
-    def __init__(self, index, port, names_path=ROOT / "我的译名.json"):
+    def __init__(self, index, port, names_path=ROOT / "我的译名.json", variants_path=ROOT / "我的变体.json"):
         super().__init__(("127.0.0.1", port), Request)
         self.index = index
         self.names = NameEdits(names_path)
+        self.variants = VariantBindings(variants_path)
         self.last_activity = time.monotonic()
         self.url = f"http://127.0.0.1:{self.server_port}"
 
@@ -137,27 +144,36 @@ class Request(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
-        # The only writable resource is the reader's own name dictionary.
+        # Only the reader's personal dictionaries are writable.
         host = self.headers.get("Host")
         port = self.server.server_port
-        if self.path != "/api/name":
+        if self.path not in ("/api/name", "/api/variant"):
             return self.reply({"error": "没有这个接口"}, status=404)
         if host not in (f"127.0.0.1:{port}", f"localhost:{port}") or self.headers.get("Origin") != "http://" + host:
-            return self.reply({"error": "仅允许阅读器页面修改名称"}, status=403)
+            return self.reply({"error": "仅允许阅读器页面保存修改"}, status=403)
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 8192 or self.headers.get_content_type() != "application/json":
-                raise ValueError("名称请求格式有误。")
+                raise ValueError("保存请求格式有误。")
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
-                raise ValueError("名称请求格式有误。")
+                raise ValueError("保存请求格式有误。")
             db = self.server.index.db
             if db is None or payload.get("v") != db.execute("SELECT signature FROM meta").fetchone()[0][:12]:
                 raise EditConflict("游戏文件已变化，请刷新后重试。")
-            names = self.server.names.update(db, payload.get("id"), payload.get("key"),
-                                             payload.get("value"), payload.get("previous"))
+            args = (payload.get("id"), payload.get("key"), payload.get("value"), payload.get("previous"))
+            if self.path == "/api/variant":
+                lib = Library(db, self.server.index.game)
+                try:
+                    result = {"variantBindings": self.server.variants.update(lib, *args)}
+                finally:
+                    lib.clear_caches()
+            else:
+                result = {"names": self.server.names.update(db, *args)}
             self.server.last_activity = time.monotonic()
-            self.reply({"names": names})
+            self.reply(result)
+        except Changed:
+            self.reply({"error": "游戏文件已更新，请重新扫描。"}, status=409)
         except EditConflict as error:
             self.reply({"error": str(error)}, status=409)
         except (ValueError, OverflowError) as error:
@@ -212,9 +228,12 @@ class Request(BaseHTTPRequestHandler):
             data = api(lib, route, args)
             if route == "/api/meta":
                 data.update(nameEdits=lib.names, namesError=names_error)
+                try:
+                    data.update(variantBindings=self.server.variants.read(), variantsError="")
+                except ValueError as error:
+                    data.update(variantBindings={}, variantsError=str(error))
         finally:
-            for cache in (lib.word, lib.file, lib.row, lib.node):
-                cache.cache_clear()
+            lib.clear_caches()
         return self.reply(data)
 
 

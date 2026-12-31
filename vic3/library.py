@@ -40,6 +40,10 @@ class Library:
         self.pack_name = lru_cache(maxsize=128)(self._pack_name)
         self.icons = dict(db.execute("SELECT key,icon FROM glyph"))
 
+    def clear_caches(self):
+        for cache in (self.word, self.file, self.row, self.node, self.pack_name):
+            cache.cache_clear()
+
     def _word(self, key):
         return self.query("SELECT * FROM words WHERE key=?", (key,)).fetchone()
 

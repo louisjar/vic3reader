@@ -1,5 +1,71 @@
 'use strict';
 
+// Compare explicit law-group coverage, never the direction or number of stances.
+// Keep the script evidence separate from both the inference and the user's edits.
+function buildIdeaRoles(data,byKey){
+  const groups=new Map(data.groups.map(g=>[g.key,g]));
+  const bases=g=>g.base.map(k=>byKey.get(k)).filter(x=>x?.role==='base');
+  const overlap=(a,b)=>[...a.lawGroups].filter(k=>b.lawGroups.has(k));
+  const unique=xs=>[...new Set(xs)];
+  const contexts=new Map(), singles=new Map();
+  let pairs=0,disjoint=0;
+  for(const x of data.items){
+    x.lawGroups=new Set(Object.keys(x.positions).map(k=>data.laws[k]?.group).filter(Boolean));
+  }
+  for(const g of groups.values()){
+    const list=bases(g);
+    list.forEach((a,i)=>list.slice(i+1).forEach(b=>{
+      pairs++;
+      if(!overlap(a,b).length)disjoint++;
+    }));
+  }
+  // A scoped activation beats a later event that also grants this idea elsewhere.
+  // Effects that iterate over groups can still name the old base in their body.
+  for(const x of data.items.filter(x=>x.role==='extra')){
+    const swaps=x.origins.filter(o=>o.removed.length);
+    const activations=swaps.filter(o=>o.root.cat==='interest_groups');
+    const sources=activations.length?activations:swaps;
+    const targets=unique(sources.flatMap(o=>{
+      if(groups.has(o.ig))return [o.ig];
+      return o.removed.flatMap(r=>byKey.get(r.key)?.owners||[]);
+    }));
+    contexts.set(x,{sources,targets});
+    for(const o of activations){
+      const old=o.removed[0].key, g=groups.get(o.root.key);
+      if(o.batch.removed.length===1&&o.batch.added.length===1&&g?.base.includes(old))
+        singles.set([g.key,old,x.key].join('/'),{g,old,x});
+    }
+  }
+  // Follow replacements of other extensions. A fixed point also handles cycles.
+  let changed=true;
+  while(changed){
+    changed=false;
+    for(const {sources,targets} of contexts.values()){
+      for(const o of sources){
+        if(groups.has(o.ig))continue;
+        for(const r of o.removed){
+          for(const key of contexts.get(byKey.get(r.key))?.targets||[]){
+            if(!targets.includes(key)){targets.push(key);changed=true}
+          }
+        }
+      }
+    }
+  }
+  function rank(x,candidates){
+    const scores=unique(candidates).map(b=>({base:b,shared:overlap(b,x)}));
+    const max=Math.max(0,...scores.map(s=>s.shared.length));
+    const best=scores.filter(s=>max&&s.shared.length===max);
+    return {scores,best,base:best.length===1?best[0].base:null};
+  }
+  const matches=new Map();
+  for(const [x,{targets}] of contexts){
+    const owners=targets.map(k=>groups.get(k)).filter(Boolean);
+    matches.set(x,{owners,...rank(x,owners.flatMap(bases))});
+  }
+  const hits=[...singles.values()].filter(({g,old,x})=>rank(x,bases(g)).base?.key===old).length;
+  return {bases,overlap,matches,pairs,disjoint,singles:singles.size,hits};
+}
+
 // Classification, law lookup and the detail panel use the same in-memory set.
 const ideaGuide=(()=>{
   const roles={base:'集团基础',extra:'集团扩展',person:'人物',movement:'政治运动',other:'其他'};
@@ -15,11 +81,17 @@ const ideaGuide=(()=>{
     amendments:'修正案',decisions:'决议',scripted_buttons:'日志按钮',character_interactions:'人物互动',on_actions:'触发动作'};
   const spectrumLabels={strongly_approve:'坚决支持',approve:'支持',neutral:'中立',disapprove:'反对',strongly_disapprove:'坚决反对'};
   const levels=Object.keys(spectrumLabels);
-  const tabs={spectrum:'立场光谱',axes:'坐标对照',intro:'集团入门',themes:'主题索引',laws:'按法律',names:'同名对照'};
+  const tabs={spectrum:'立场光谱',design:'设计分析',axes:'坐标对照',intro:'集团入门',themes:'主题索引',laws:'按法律',names:'同名对照'};
   const roleOrder=Object.keys(roles);
-  let dataset, pending, byId, byKey, names, repeated, topics, lawSections, baseByIcon;
+  let dataset, pending, byId, byKey, names, repeated, topics, lawSections, roleIndex;
   const expandedBases=new Set();
-  const variantBase=x=>x.role==='base'?null:baseByIcon.get(x.icon);
+  const bindingKey=x=>meta.variantBindings?.[x.key]||'';
+  function manualBase(x){
+    const target=byKey.get(bindingKey(x));
+    return target?.role==='base'?target:null;
+  }
+  const automaticBase=x=>roleIndex.matches.get(x)?.base;
+  const variantBase=x=>x.role==='base'?null:manualBase(x)||automaticBase(x);
   function reset(){dataset=null;pending=null}
   // An already running reader can serve the new UI before its Python process restarts.
   // In that case use its indexed source lines, without baking in group names or order.
@@ -93,6 +165,7 @@ const ideaGuide=(()=>{
       // Only sibling operations in one execution scope form a replacement.
       // Start a new batch at the next removal following an addition.
       let removed=[],added=false;
+      const batch={removed:[],added:[]};
       for(const [k,op,v,line,,sub] of tree){
         if(k==='limit'||k==='trigger'||k==='show_as_tooltip')continue;
         if(sub){
@@ -109,12 +182,12 @@ const ideaGuide=(()=>{
         const key=v.split(':').pop();
         if(k==='remove_ideology'){
           if(added)removed=[];
-          removed.push({key,line});added=false;
+          removed.push({key,line});batch.removed.push(key);added=false;
           continue;
         }
         const french=root.cat==='character_interactions';
         if(k!==(french?'set_ideology':'add_ideology'))continue;
-        added=true;
+        added=true;batch.added.push(key);
         const x=byKey.get(key);
         if(!x||x.role!==(french?'person':'extra'))continue;
         const source=caller?.root||root;
@@ -123,7 +196,7 @@ const ideaGuide=(()=>{
         if(removed.length&&!french)filters.push('flavor');
         if(['events','technologies','journal_entries'].includes(source.cat))filters.push('grant');
         if(source.cat==='events'&&source.key.startsWith('rlit.'))filters.push('rlit');
-        x.origins.push({root,line,ig,caller,removed:removed.slice(),filters});
+        x.origins.push({root,line,ig,caller,removed:removed.slice(),batch,filters});
         for(const f of filters)if(!x.routes.includes(f))x.routes.push(f);
       }
     }
@@ -159,11 +232,9 @@ const ideaGuide=(()=>{
       delete d.ideologyChanges;
       topics=new Map(d.themes.map(t=>[t.key,t]));
       names=new Map();
-      baseByIcon=new Map();
+      roleIndex=buildIdeaRoles(d,byKey);
       d.items.sort((a,b)=>roleOrder.indexOf(a.role)-roleOrder.indexOf(b.role));
       for(const x of d.items){
-        // Keep the complete path. Different icon directories can contain namesakes.
-        if(x.role==='base'&&x.icon&&!baseByIcon.has(x.icon))baseByIcon.set(x.icon,x);
         if(!names.has(x.name))names.set(x.name,[]);
         names.get(x.name).push(x);
       }
@@ -248,6 +319,134 @@ const ideaGuide=(()=>{
     const variants=names.get(x.name);
     return variants.length>1?`<a class="link same-link" href="${url({read:'names',name:x.name})}" data-guide>${icon('scale',15)}同名对照 · ${variants.length}</a>`:'';
   }
+  function bindingButton(x){
+    if(x.role==='base')return '';
+    return `<button class="bare bind-variant" data-bind-variant="${x.id}">${icon('link',14)}${bindingKey(x)?'修改绑定':'绑定基础'}</button>`;
+  }
+  function autoReason(x){
+    const match=roleIndex.matches.get(x);
+    if(!match?.owners.length)return x.role==='extra'?'缺少明确的集团替换来源':'不参与集团自动归类';
+    if(match.base)return `法律组重合 ${match.best[0].shared.length} 组`;
+    if(match.best.length)return `${match.best.length} 条基础立场重合数并列`;
+    return '与所属集团的基础立场没有共同法律组';
+  }
+  function designLink(x){
+    const base=x.role==='base'?x:variantBase(x);
+    const group=roleIndex.matches.get(x)?.owners[0]?.key||base?.owners[0]||
+      x.origins.find(o=>dataset.groups.some(g=>g.key===o.ig))?.ig;
+    if(!group)return '';
+    const args=x.role==='base'?{base:x.key}:{idea:x.key};
+    return `<a class="link to-design" data-guide href="${url({read:'design',ig:group,...args})}">${icon('scale',14)}设计分析</a>`;
+  }
+  function bindingInfo(x){
+    const base=variantBase(x);
+    const source=manualBase(x)?'手动绑定':autoReason(x);
+    return `${base?`<span>${source} · 基础 ${link(base)}</span>`:x.role==='extra'?`<span>${source}，独立列出</span>`:''}
+      ${bindingButton(x)}${designLink(x)}`;
+  }
+  function editBinding(x){
+    if(!x||x.role==='base')return;
+    if(!meta.variantBindings||meta.variantsError){
+      const message=meta.variantsError||'当前阅读器服务尚未载入绑定功能。请关闭原来的服务窗口，重新运行「启动阅读器.cmd」后再试。';
+      pop('绑定基础意识形态',`<p>${esc(message)}</p>`);
+      return;
+    }
+    const previous=bindingKey(x), currentBase=manualBase(x), automatic=automaticBase(x);
+    const bases=dataset.items.filter(b=>b.role==='base');
+    const groups=new Map(dataset.groups.map(g=>[g.key,g]));
+    const owners=b=>b.owners.map(k=>groups.get(k)).filter(Boolean);
+    const scores=new Map(bases.map(b=>[b,roleIndex.overlap(b,x).length]));
+    const candidates=new Set(roleIndex.matches.get(x)?.scores.map(s=>s.base));
+    bases.sort((a,b)=>Number(candidates.has(b))-Number(candidates.has(a))||scores.get(b)-scores.get(a));
+    const fallback=automatic?`按法律组重合度归入 ${named(automatic)}`:`单独列出（${autoReason(x)}）`;
+    const status=currentBase?'当前绑定到 '+named(currentBase):'原绑定目标已失效';
+    const hint=previous?`${status}。解除后将${fallback}。`:`从 ${bases.length} 个集团基础中选择一个。当前${fallback}。`;
+    const options=bases.map(b=>`<label title="${esc(b.key)}">
+      <input type="radio" name="variant-base" value="${esc(b.key)}" ${previous===b.key?'checked':''}>
+      ${pic(b.icon,'study-icon')||icon('book',24)}
+      <span><b>${named(b)}</b><small>${owners(b).map(named).join('、')} · 重合 ${scores.get(b)} 组${automatic===b?' · 自动归类':''}</small></span>
+    </label>`).join('');
+    pop('绑定基础意识形态',`<div class="binding-source">
+        ${pic(x.icon,'spectrum-icon')}<div><b>${named(x)}</b> ${roleTag(x)}<code>${esc(x.key)}</code></div>
+      </div>
+      <p>${hint}手动绑定优先，不修改脚本或法律态度。</p>
+      <div class="input">${icon('search',16)}<input type="search" id="binding-query" aria-label="搜索集团基础意识形态" placeholder="搜索基础意识形态、利益集团或脚本键"></div>
+      <div class="binding-options" role="radiogroup" aria-label="集团基础意识形态">${options}</div>
+      <p id="binding-empty" hidden>没有匹配的集团基础意识形态。</p>
+      <div class="binding-error" role="alert"></div>
+      <div class="binding-actions">${previous?'<button class="bare" id="binding-remove">解除绑定</button>':''}
+        <button class="btn" data-action="hidepop">取消</button>
+        <button class="btn solid" id="binding-save" disabled>保存绑定</button>
+      </div>`,'binding-editor');
+    const search=$('#binding-query'), list=$('.binding-options'), save=$('#binding-save');
+    const remove=$('#binding-remove'), error=$('.binding-error'), optionsList=$$('label',list);
+    const selection=()=>$('label:not([hidden]) input:checked',list)?.value;
+    function update(){
+      const key=selection();
+      save.disabled=!key||key===previous;
+    }
+    list.addEventListener('change',update);
+    search.addEventListener('input',()=>{
+      const q=search.value.trim().toLowerCase();
+      optionsList.forEach((label,i)=>{
+        const b=bases[i];
+        label.hidden=!!q&&!matchesName(b,q)&&!owners(b).some(g=>matchesName(g,q));
+      });
+      $('#binding-empty').hidden=optionsList.some(label=>!label.hidden);
+      list.scrollTop=0;
+      update();
+    });
+    async function commit(value){
+      const session=meta;
+      save.disabled=true;
+      if(remove)remove.disabled=true;
+      list.inert=search.disabled=true;
+      try{
+        const response=await fetch('/api/variant',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({id:x.id,key:x.key,value,previous,v:session.signature})});
+        const result=await response.json();
+        if(!response.ok)throw new Error(result.error||'保存失败');
+        if(session!==meta)return;
+        meta.variantBindings=result.variantBindings;
+      }catch(e){
+        error.textContent=e.message;
+        list.inert=search.disabled=false;
+        if(remove)remove.disabled=false;
+        update();
+        return;
+      }
+      if(save.isConnected)popup.close();
+      refreshBinding(x);
+      if(!panel.open)toast(value?'已保存手动绑定':'已解除手动绑定');
+    }
+    save.addEventListener('click',()=>commit(selection()));
+    remove?.addEventListener('click',()=>commit(''));
+    $('input:checked',list)?.scrollIntoView({block:'nearest'});
+    search.focus({preventScroll:true});
+  }
+  function refreshBinding(x){
+    const parent=variantBase(x);
+    if(parent)expandedBases.add(parent.key);
+    const info=$('.binding-info',panel);
+    if(info&&panel.open)info.innerHTML=bindingInfo(byId.get(+info.dataset.idea));
+    if($('.design-study',view)){
+      const params=paramsNow();
+      if($('.design-study',view).dataset.idea===x.key)params.set('idea',x.key);
+      $('.guide-view',view).innerHTML=designView(params);
+      return;
+    }
+    if(!$('.spectrum-tools',view))return;
+    const params=paramsNow(), row='#spectrum-'+x.id;
+    const visible=$(row,view)?.getBoundingClientRect();
+    const {scrollLeft=0,scrollTop=0}=$('.spectrum',view)||{};
+    $('.guide-view',view).innerHTML=spectrumView(activeRole(params),params);
+    $('.spectrum',view)?.scrollTo(scrollLeft,scrollTop);
+    if(visible&&visible.bottom>0&&visible.top<innerHeight){
+      const target=$(row,view);
+      target?.scrollIntoView({block:'center',inline:'nearest'});
+      if(target&&!panel.open)$('.bind-variant',target)?.focus({preventScroll:true});
+    }
+  }
   // A row represents one law group. Only explicit positions belong in the five columns.
   function spectrumView(role,params){
     const group=params.get('group'), selected=Object.hasOwn(dataset.topics,group)?group:'';
@@ -309,6 +508,7 @@ const ideaGuide=(()=>{
             ${pic(x.icon,'spectrum-icon')||icon('book',32)}
             <span><b>${named(x)}</b><small>${esc(label)}</small></span>
           </button>${variantControls(entry)}${relation}
+          ${x.role==='extra'||bindingKey(x)?bindingButton(x):''}
         </div></th>`;
       const lines=rows.map(({g,laws},i)=>{
         const href=url({...args,...roleArgs(role),...(!selected?{group:g.key}:{})});
@@ -344,6 +544,8 @@ const ideaGuide=(()=>{
     for(const id of button.getAttribute('aria-controls').split(' '))document.getElementById(id).hidden=!open;
   }
   document.addEventListener('click',e=>{
+    const bind=e.target.closest('[data-bind-variant]');
+    if(bind)return editBinding(byId.get(+bind.dataset.bindVariant));
     const jump=e.target.closest('[data-jump-idea]');
     if(jump){
       const target=$('#spectrum-'+jump.dataset.jumpIdea);
@@ -602,7 +804,7 @@ const ideaGuide=(()=>{
       <button class="bare" id="pool-fold">${icon('updown',15)}<span>收起全部候选池</span></button></div>
     <div class="ig-grid">${groups.map(group=>`<section class="sheet ig-study">
       <div class="ig-heading">${pic(group.icon,'ig-icon')}${link(group)}
-        <span>${group.base.length} 种基础立场</span>${partyGuide.groupLink(group.key,'政党')}</div>
+        <span>${group.base.length} 种基础立场</span><a class="link" href="${url({read:'design',ig:group.key})}">设计分析</a>${partyGuide.groupLink(group.key,'政党')}</div>
       ${group.base.map(k=>{
         const x=byKey.get(k);
         if(!x)return `<code>${esc(k)}</code>`;
@@ -612,6 +814,132 @@ const ideaGuide=(()=>{
         </button>`;
       }).join('')}${leaderPool(group)}</section>`).join('')}</div>
       <p class="guide-hint">基础立场旁的短句为阅读备注。领袖候选池只列出脚本允许的可能性，实际抽取还受权重和游戏进程影响。<a class="link" href="#compare?tag=${esc(tag)}">查看开局对照 ${icon('arrow',14)}</a></p>`;
+  }
+  // Design notes are editorial. Every count, comparison and source link comes from this scan.
+  function designGuide(){
+    const {disjoint,pairs,hits,singles}=roleIndex;
+    const example=(ig,idea,text)=>`<a class="link" href="${url({read:'design',ig:'ig_'+ig,idea:'ideology_'+idea})}">${text}</a>`;
+    return `<details class="design-guide"><summary>${icon('book',16)} 如何判断同一生态位？${icon('down',14)}</summary>
+      <div><b>先看集团要维护什么</b><p>政治权力从哪里来，物质利益靠什么维持，希望怎样安排社会秩序？这三个问题是阅读线索。每个集团都有自己的分工。例如军队把建军扩张、行政财政和国内秩序分开考虑，知识分子和工会还共用废奴主义。</p>
+      <b>再看谁负责同一个问题</b><p>把同一集团的基础立场两两比较，${pairs} 对中有 ${disjoint} 对没有共同法律组。下方可逐个查看它们的分工。</p>
+      <div class="design-overview">${dataset.groups.map(g=>`<a href="${url({read:'design',ig:g.key,idea:'none'})}">
+        <strong>${pic(g.icon,'mini')}${named(g)}</strong><span>${roleIndex.bases(g).map(b=>named(b)).join(' · ')}</span>${icon('right',14)}</a>`).join('')}</div>
+      <b>用法律组找候选，用脚本验证</b><p>先根据移除和加入记录确定集团，优先采用集团激活时的替换。每个共同法律组计一次，支持和反对同样计入。只有重合数最高且唯一、大于零时才自动归类。没有明确替换集团的条目、人物和运动可手动绑定。</p>
+      ${singles?`<p>本机脚本中，集团激活时同一执行段一删一增的基础立场替换去重后有 ${singles} 种。按集团内最大交集推断，${hits} 种与移除记录一致。多条同换时，议题可能转移，不能按顺序硬配。</p>`:''}
+      <b>把同一份利益放入不同历史处境</b>
+      <p>谁掌握政权会改变政策偏好。${example('devout','hindu_moralist','印度教卫道士')}希望设立国教。换到${example('devout','hindu_moralist_british_india','英属印度')}，国教可能使殖民当局的信仰占据优势。同样为了维护本教，他们就会支持政教完全分离。</p>
+      <p>英属印度的实业家同时换了三条。${example('industrialists','colonialist','殖民主义')}负责生产和贸易，也接手了财阀主义的殖民机构。赋税则交给${example('industrialists','malthusian','马尔萨斯主义')}。切到${example('petty_bourgeoisie','modernizer','小市民的现代化主义')}，还能看到当地工商阶层如何反对盘剥经济。</p>
+      <b>最后用实际改革检验</b>
+      <p>想设计新立场，可以先写下集团最怕失去什么，再找能代表它的历史派别。选两项前后相继的改革，分别看谁会支持。以<a class="link" href="${url({read:'spectrum',role:'base',group:'lawgroup_land_reform'})}">土地改革</a>为例，实业家和乡村民众都反对农奴制，但前者偏好商品化农业，后者更想取得农民产权。</p>
+      <small>集团问题和风味解读是基于 1.15.3 的阅读备注。归类只供对照，不改变脚本，也不推算游戏内的最终立场。</small></div>
+    </details>`;
+  }
+  function designCases(g){
+    return dataset.items.filter(x=>x.role!=='base'&&(
+      roleIndex.matches.get(x)?.owners.includes(g)||manualBase(x)?.owners.includes(g.key)||
+      x.role==='extra'&&x.origins.some(o=>o.ig===g.key)
+    ));
+  }
+  function designSources(g,x){
+    if(x.role!=='extra')return '';
+    const origins=x.origins.filter(o=>o.ig===g.key||!o.ig&&o.root.key===g.key);
+    const records=origins.length?origins:x.origins;
+    if(!records.length)return '';
+    const items=keys=>keys.map(k=>byKey.has(k)?link(byKey.get(k)):esc(k)).join('、');
+    const lines=records.map(o=>{
+      const {batch,root,line}=o, multi=batch.added.length>1||batch.removed.length>1;
+      return `<li><span>${multi?'同段操作':batch.removed.length?'脚本替换':'仅追加'} ·
+        ${batch.removed.length?items(batch.removed)+' → ':''}${items(batch.added)}</span>
+        ${sourceLink({...root,line,last:line})}</li>`;
+    });
+    return `<ul class="design-sources">${lines[0]}</ul>${lines.length>1?`<details class="design-others">
+      <summary>另有 ${lines.length-1} 处脚本</summary><ul class="design-sources">${lines.slice(1).join('')}</ul></details>`:''}`;
+  }
+  function designComparison(g,x,params){
+    const options=roleIndex.bases(g);
+    const parent=variantBase(x);
+    if(parent&&!options.includes(parent))options.push(parent);
+    const b=options.find(y=>y.key===params.get('compare'))||parent;
+    const select=`<label>对照基础<select id="idea-compare">${!parent?choice('','选择一条基础立场',b?.key||''):''}
+      ${options.map(y=>choice(y.key,groupName(y),b?.key)).join('')}</select></label>`;
+    if(!b)return `<div class="design-options">${select}<small>这里的选择只用于比较。</small></div>`;
+    const keys=[...new Set([...Object.keys(b.positions),...Object.keys(x.positions)])];
+    const shared=keys.filter(k=>b.positions[k]&&x.positions[k]);
+    const changed=shared.filter(k=>b.positions[k][0]!==x.positions[k][0]);
+    const same=shared.length-changed.length;
+    const different=keys.filter(k=>!b.positions[k]||!x.positions[k]);
+    const distance=k=>Math.abs(levels.indexOf(b.positions[k][0])-levels.indexOf(x.positions[k][0]));
+    changed.sort((a,b)=>distance(b)-distance(a));
+    const all=params.get('all')==='1',diffs=[...changed,...different];
+    const rows=all?[...diffs,...shared.filter(k=>b.positions[k][0]===x.positions[k][0])]:diffs;
+    const item=k=>`<tr data-law="${esc(k)}"><th scope="row">${link(dataset.laws[k])}<small>${named(dataset.topics[dataset.laws[k].group])}</small></th>
+      <td>${position(b,k)}</td><td>${position(x,k)}</td></tr>`;
+    return `<div class="design-options">${select}
+      <span>共同表态 <b>${shared.length}</b> 项，态度相同 <b>${same}</b> 项，态度改变 <b>${changed.length}</b> 项</span>
+      <label class="tick"><input id="idea-compare-diffs" type="checkbox" ${all?'':'checked'}>仅看差异（${diffs.length}）</label></div>
+      ${rows.length?`<table class="design-laws"><thead><tr><th scope="col">法律</th><th scope="col">${link(b)}</th><th scope="col">${link(x)}</th></tr></thead>
+      <tbody>${rows.map(item).join('')}</tbody></table>`:'<p class="guide-hint">两条立场没有差异。</p>'}
+      <p class="design-caption">仅一方表态的 ${different.length} 项也列为差异。“未列出”与明确中立分开处理。点态度可查看原文。</p>`;
+  }
+  function designView(params){
+    if(!dataset.groups.length)return '<p class="empty">没有可比较的利益集团。</p>';
+    const q=route.q.toLowerCase();
+    const groups=dataset.groups.map(g=>{
+      const list=designCases(g), notes=roleNotes.groups[g.key];
+      const showAll=!q||matchesName(g,q)||notes?.interest.includes(q);
+      const wanted=b=>matchesName(b,q)||notes?.questions[b.key]?.includes(q);
+      const matching=roleIndex.bases(g).filter(wanted);
+      const cases=showAll?list:list.filter(x=>matchesIdea(x,q)||roleNotes.variants[x.key]?.includes(q)||
+          matching.includes(variantBase(x))||[...x.lawGroups].some(k=>matchesName(dataset.topics[k],q)));
+      return {g,cases,show:showAll||matching.length||cases.length};
+    }).filter(o=>o.show);
+    if(!groups.length)return '<p class="empty">没有找到相关的集团或立场。<a class="link" href="'+url({read:'design'})+'">查看全部</a></p>';
+    const {g,cases}=groups.find(o=>o.g.key===params.get('ig'))||groups.find(o=>o.g.key==='ig_landowners')||groups[0];
+    const notes=roleNotes.groups[g.key], bases=roleIndex.bases(g);
+    const requested=params.get('idea'), focus=params.get('base');
+    const explicit=byKey.get(requested);
+    if(!q&&explicit&&explicit.role!=='base'&&!cases.includes(explicit))cases.push(explicit);
+    const preferred=['ideology_junker_paternalistic','ideology_colonialist','ideology_ibadi_imamate','ideology_modernizer'];
+    function selectCase(){
+      if(requested==='none')return null;
+      if(focus&&bases.some(b=>b.key===focus))return cases.find(y=>variantBase(y)?.key===focus);
+      return cases.find(y=>y.key===requested)||cases.find(y=>preferred.includes(y.key))||
+        cases.find(y=>y.origins.some(o=>o.root.key===g.key&&o.removed.length))||cases[0];
+    }
+    const x=selectCase();
+    const display=y=>groupName(y)+(names.get(y.name).length>1?' · '+compactRole(y):'');
+    const auto=x&&automaticBase(x), manual=x&&manualBase(x);
+    const covered=new Set(bases.flatMap(b=>[...b.lawGroups]));
+    const chip=(k,state='')=>`<a class="design-chip ${state}" href="${url({read:'spectrum',group:k})}">${named(dataset.topics[k])}</a>`;
+    const added=x?[...x.lawGroups].filter(k=>!covered.has(k)):[];
+    const row=b=>{
+      const count=x?roleIndex.overlap(b,x).length:b.lawGroups.size;
+      return `<div class="design-row ${(x?auto===b:b.key===focus)?'selected':''}" data-base="${esc(b.key)}">
+        <div class="design-question">${pic(b.icon,'study-icon')}<div>${link(b)}
+          <p>${esc(notes?.questions[b.key]||b.note||topics.get(b.theme).question)}</p></div></div>
+        <div class="design-chips">${[...b.lawGroups].map(k=>chip(k,x?.lawGroups.has(k)?'shared':'')).join('')}</div>
+        <span class="design-count">${x?'重合 ':''}<b>${count}</b> 组</span></div>`;
+    };
+    return `<div class="design-study" data-idea="${esc(x?.key)}">
+      <div class="design-picker"><label>利益集团<select id="idea-ig">${groups.map(o=>choice(o.g.key,groupName(o.g),g.key)).join('')}</select></label>
+        <label>新立场<select id="idea-variant">${choice('none','只看基础分工',x?.key||'none')}${cases.map(y=>choice(y.key,display(y),x?.key)).join('')}</select></label>
+        ${designGuide()}</div>
+      <section class="sheet design-roles">
+        <div class="design-lead">${pic(g.icon,'ig-icon')}<h2>${link(g)}</h2><p>${esc(notes?.interest||'查看各基础立场直接涉及的法律组。')}</p></div>
+        ${x?`<div class="design-legend"><span class="shared">与新立场重合</span><span>仅基础立场涉及</span><span class="added">集团新涉及</span></div>`:''}
+        ${bases.map(row).join('')}
+        ${added.length?`<div class="design-row"><b>集团新涉及的法律组</b><div class="design-chips">${added.map(k=>chip(k,'added')).join('')}</div><span class="design-count">新增 <b>${added.length}</b> 组</span></div>`:''}
+      </section>
+      ${x?`<section class="sheet design-case">
+        <div class="design-result">${pic(x.icon,'ig-icon')}<h2>${link(x)}</h2>
+          <span class="design-verdict">${auto?`自动归入 ${link(auto)} · ${autoReason(x)}`:`${autoReason(x)}${manual?'':'，单独列出'}`}</span>
+          ${manual?`<span class="design-manual">手动绑定优先 · ${link(manual)}</span>`:''}${bindingButton(x)}
+        </div>
+        ${roleNotes.variants[x.key]?`<p class="design-note"><b>风味解读</b>${esc(roleNotes.variants[x.key])}</p>`:''}
+        ${designSources(g,x)}
+        <div class="design-comparison">${designComparison(g,x,params)}</div>
+      </section>`:''}
+    </div>`;
   }
   function roleFilter(active,rows,params){
     const parent=Object.hasOwn(routes,active)?'extra':active;
@@ -781,19 +1109,22 @@ const ideaGuide=(()=>{
       <p class="guide-hint">同名按游戏中文名匹配。点击列标题查看条目，点击态度跳到脚本原文。“未列出”表示该条目没有直接写明这项法律。</p>`;
   }
 
-  function detail(entry){
-    const x=byId.get(entry.id);
-    const base=variantBase(x);
-    const theme=topics.get(x.theme);
-    const blocks=Object.entries(dataset.topics).map(([group,t])=>{
+  function positionBlocks(x){
+    return Object.entries(dataset.topics).map(([group,t])=>{
       const laws=t.laws.filter(k=>x.positions[k]).sort((a,b)=>levels.indexOf(x.positions[a][0])-levels.indexOf(x.positions[b][0]));
       if(!laws.length)return '';
       return `<section class="position-block"><h4>${named({key:group,name:t.name})}</h4>
         <div>${laws.map(k=>`<div class="position-pair">${link(dataset.laws[k])}${position(x,k)}</div>`).join('')}</div></section>`;
     }).join('');
+  }
+  function detail(entry){
+    const x=byId.get(entry.id);
+    const theme=topics.get(x.theme);
+    const blocks=positionBlocks(x);
     const belongs=x.owners.map(k=>link(dataset.groups.find(g=>g.key===k),'',true)).join('');
     return `<div class="idea-detail">
-      <div class="idea-meta">${roleTag(x)}${belongs}${base?`<span>同图标变体 · 基础 ${link(base)}</span>`:''}${sameLink(x)}</div>
+      <div class="idea-meta">${roleTag(x)}${belongs}
+        ${x.role==='base'?designLink(x):`<span class="binding-info" data-idea="${x.id}">${bindingInfo(x)}</span>`}${sameLink(x)}</div>
       ${leaderDetails(x,entry)}
       ${originDetails(x)}
       <div class="idea-note"><span>阅读备注</span>
@@ -807,6 +1138,10 @@ const ideaGuide=(()=>{
     </div>`;
   }
   function paramsNow(){return new URLSearchParams(location.hash.split('?')[1])}
+  function activeRole(params){
+    const parent=Object.hasOwn(roles,params.get('role'))?params.get('role'):'all';
+    return parent==='extra'&&Object.hasOwn(routes,params.get('via'))?params.get('via'):parent;
+  }
   async function show(seq){
     if(!dataset)view.innerHTML=loading('正在整理意识形态与法律立场…');
     await load();
@@ -827,14 +1162,15 @@ const ideaGuide=(()=>{
       await loadLeaders(dataset);
       if(seq!==requestID)return;
     }
-    const parent=Object.hasOwn(roles,params.get('role'))?params.get('role'):'all';
-    const role=parent==='extra'&&Object.hasOwn(routes,params.get('via'))?params.get('via'):parent;
-    const pages={spectrum:()=>spectrumView(role,params),axes:()=>axesView(role,params),intro,
+    const role=activeRole(params);
+    const pages={spectrum:()=>spectrumView(role,params),design:()=>designView(params),axes:()=>axesView(role,params),intro,
       themes:()=>themes(role,route.q), laws:()=>lawView(role,params), names:()=>namesView(params)};
     query.placeholder=tab==='spectrum'?'搜索意识形态、法律组、法律或 DLC':'搜索意识形态、DLC 或阅读备注';
+    if(tab==='design')query.placeholder='搜索集团、立场、法律组或风味解读';
     view.innerHTML=`<section class="hero compact"><div class="headline"><h1>意识形态</h1><code>ideologies</code></div>
       <p>${dataset.items.length} 条脚本定义 · ${tab==='laws'?lawTotals():tab==='spectrum'?
         `${Object.keys(dataset.topics).length} 个法律组 · 只列明确表态的法律。<span class="spectrum-swipe">左右滑动查看五档立场，</span>点法律名查看原文。`:
+        tab==='design'?`${dataset.groups.length} 个集团 · ${dataset.items.filter(x=>x.role==='base').length} 种基础立场 · 比较各集团的利益诉求、议题分工和风味替换`:
         tab==='axes'?`${Object.keys(dataset.axes).length} 条可选坐标轴`:
         `${names.size} 个中文名称 · ${repeated.length} 组同名条目`}</p></section>
       <div class="guide-bar"><div class="tabs">${Object.entries(tabs).map(([k,label])=>
@@ -849,6 +1185,21 @@ const ideaGuide=(()=>{
     const el=e.target;
     if(!el.id.startsWith('idea-'))return;
     const args=Object.fromEntries(paramsNow());
+    if(['idea-ig','idea-variant','idea-compare','idea-compare-diffs'].includes(el.id)){
+      const next={cat:'ideologies',read:'design',ig:$('#idea-ig').value,...(route.q?{q:route.q}:{})};
+      if(el.id!=='idea-ig')next.idea=$('#idea-variant').value;
+      if(el.id.startsWith('idea-compare')){
+        next.compare=$('#idea-compare').value;
+        if($('#idea-compare-diffs')&&!$('#idea-compare-diffs').checked)next.all=1;
+        // Keep the law table in view when changing a comparison on a phone.
+        const group=dataset.groups.find(g=>g.key===next.ig);
+        history.replaceState(null,'',url(next));
+        $('.design-comparison',view).innerHTML=designComparison(group,byKey.get(next.idea),paramsNow());
+        $('#'+el.id)?.focus({preventScroll:true});
+        return;
+      }
+      return navigate('browse',next);
+    }
     if(el.id==='idea-group'){
       if(el.value)args.group=el.value;else delete args.group;
     }
@@ -871,5 +1222,127 @@ const ideaGuide=(()=>{
   document.addEventListener('click',e=>{
     if(e.target.closest('a[data-guide]')&&panel.open)panel.close();
   });
-  return {show,load,reset,detail,has:id=>!!dataset&&byId.has(id)};
+  // A movement's initial core ideology uses the same explicit law entries as the spectrum.
+  function positions(){return {byKey,laws:dataset.laws,topics:dataset.topics,levels,position,positionBlocks}}
+  return {show,load,reset,detail,positions,has:id=>!!dataset&&byId.has(id)};
 })();
+
+// Reading notes for 1.15.3. Neither these labels nor their order determine variant matches.
+const roleNotes={
+  groups:{
+    ig_landowners:{
+      interest:'地主靠土地取得财富和地位。他们既要参与治国，也要维持田庄里的等级和家中的父权。',
+      questions:{
+        ideology_paternalistic:'谁有资格治理国家？',
+        ideology_hierarchic:'谁种地，谁服役，谁交税？',
+        ideology_patriarchal:'谁掌管家庭，谁能公开发言？'
+      }
+    },
+    ig_industrialists:{
+      interest:'实业家希望把财富转化为政治影响力，争取有利的生产和贸易条件，并限制自己承担的社会开支。',
+      questions:{
+        ideology_plutocratic:'财富能换来多少政治权力？',
+        ideology_laissez_faire:'怎样组织生产和贸易最有利？',
+        ideology_individualist:'教育、医疗和养老由谁付钱？'
+      }
+    },
+    ig_rural_folk:{
+      interest:'乡村民众希望保住自己的耕地和村社自治，也担心外来商品与人口改变本地生计。',
+      questions:{
+        ideology_agrarian:'土地归谁，农业税负有多重？',
+        ideology_particularist:'谁能进村征兵和执法？',
+        ideology_isolationist:'对外来商品和人口开放到哪一步？'
+      }
+    },
+    ig_petty_bourgeoisie:{
+      interest:'小市民希望凭自身能力取得政治地位，同时维护本地人的就业机会和财产安全。',
+      questions:{
+        ideology_reactionary:'哪些人算自己人？',
+        ideology_meritocratic:'凭什么资格参政和任职？',
+        ideology_patriotic:'谁来保护财产和公共秩序？'
+      }
+    },
+    ig_armed_forces:{
+      interest:'军队既关心如何招兵和对外用兵，也需要国家有税可收、有官可用，并争取在国内维持秩序的权力。',
+      questions:{
+        ideology_jingoist:'如何建军和对外扩张？',
+        ideology_loyalist:'国家靠谁行政，向谁征税？',
+        ideology_militarist:'为维护秩序可以动用多大强制力？'
+      }
+    },
+    ig_devout:{
+      interest:'宗教团体通过办学和行医参与公共生活，也希望信仰能为政权提供权威、为家庭规定伦理。',
+      questions:{
+        ideology_pious:'学校和医院归谁办？',
+        ideology_moralist:'宗教如何为统治者提供权威？',
+        ideology_patriarchal:'如何维护传统家庭伦理和言论规范？'
+      }
+    },
+    ig_intelligentsia:{
+      interest:'知识分子强调个人自由、世俗教育和代议政治，也把人身自由的原则用在农奴制和奴隶制上。',
+      questions:{
+        ideology_liberal:'国家能在多大程度上限制个人自由？',
+        ideology_anti_clerical:'教会能否主导学校和公共事务？',
+        ideology_constitutionalist:'政府如何产生，谁有选票？',
+        ideology_anti_slavery:'个人能否被他人占有或束缚在土地上？'
+      }
+    },
+    ig_trade_unions:{
+      interest:'工会希望打破身份壁垒，让劳动者能参与决策、分享生产收益，也反对剥夺劳动者人身自由的制度。',
+      questions:{
+        ideology_egalitarian:'如何让不同出身的人都能读书和发言？',
+        ideology_populist:'工人如何参与国家和工厂的决策？',
+        ideology_proletarian:'劳动成果怎样分配，风险由谁承担？',
+        ideology_anti_slavery:'劳动者能否摆脱奴役和人身依附？'
+      }
+    }
+  },
+  variants:{
+    // Landowners
+    ideology_junker_paternalistic:'普鲁士容克既是地主，也能通过军队和官署参与治理。他们仍拥护君主和地产投票，同时欢迎军事官僚与任命官僚。',
+    ideology_scholar_paternalistic:'大清士绅把辅佐君主的资格寄托在学识和选任上。君主制仍受拥护，官职世袭却从支持变为反对。',
+    ideology_magnatial:'在英国和波兰的贵族传统中，地主可以借议会分享权力。他们坚决支持地产投票，对独裁制则保持中立。',
+    ideology_moderantist:'西班牙温和派希望君主与有产者主导的议院合作。地产投票和寡头制都很受欢迎，自由贸易也能得到支持。',
+    ideology_carlist_ig:'卡洛斯派把君主和国教看作传统秩序的根基。他们连地产投票也反对，和同样拥护君主的温和派分道扬镳。',
+    ideology_republican_paternalistic:'共和制也能让土地精英掌权。地主可以接受总统共和制，同时坚持把选举权留给有地产的人。',
+    ideology_papal_paternalistic:'教宗国的贵族依靠圣座维持地位。神权制排到君主制之前，地产投票和世袭官僚仍受支持。',
+    ideology_russian_patriarchal:'俄国地主对有产妇女从反对转为中立，仍坚决反对妇女选举权。财产权与参政权在这里分开处理。',
+    ideology_japan_paternalistic:'日本地主更看重集中权威，对地产投票的支持减弱。贸易政策则交给一同加入的幕藩体制派。',
+    ideology_japan_hierarchic:'幕藩体制派把维护江户等级延伸到对外贸易。他们保留原有的田赋和土地立场，又坚决反对自由贸易。',
+
+    // Industrialists and the colonial administration
+    ideology_interventionist:'日本实业家寄望国家扶持本土工业，因而更偏好经济干预和贸易保护。对劳动者权益的态度仍与自由放任派一致。',
+    ideology_colonialist:'殖民资本靠输出原料获利，自由贸易和限制当地工业可以同时符合它的利益。对盘剥经济的态度由坚决反对转为坚决支持。',
+    ideology_enclavist:'财产投票也可能让富有的当地人掌权。东印度公司的统治者更偏好封闭的寡头统治，依靠任命官僚和警察维持权力。',
+    ideology_malthusian:'马尔萨斯主义用人口增长解释扩大救济的风险。它延续对私营医疗的偏好和对养老金的反对，还接手了赋税问题。',
+
+    // Rural Folk, Petite Bourgeoisie and Armed Forces
+    ideology_agrarian_jeffersonian:'杰斐逊主义把自耕农视为共和国的基础。农民既要有自己的耕地，也要有自己的选票。',
+    ideology_cartist:'葡萄牙宪章派重视稳定和有限参政。相比优绩主义，他们更愿让少数人治理国家，也更支持任命官僚。',
+    ideology_sovereignist:'英属印度的本地有产者希望约束殖民当局。他们支持地方警察和言论保护，同时主张管制移民。',
+    ideology_modernizer:'英属印度的小市民还代表本地工商阶层。反对盘剥经济、支持贸易保护和普及教育，都是原来三条基础立场未涉及的主张。',
+    ideology_sikh_militancy:'锡克教尚武主义者既主张建设职业军队，也支持信仰自由和文化多元。军队由此对不同信仰和文化的人如何共处表明立场。',
+
+    // Devout
+    ideology_papal_moralist:'教廷要维护教会直接执政的权力。它把神权制排在君主制之前，也更坚决地反对政教完全分离。',
+    ideology_montenegrin_moralist:'黑山的宗教领袖偏好神权制，反对君主制。他们还对警察机构表态，尤其排斥军事化警察。',
+    ideology_orthodox_patriarch:'东正教牧首把神授权威从家庭延伸到国家。除了维护父权和审查制度，他们还坚决支持独裁制。',
+    ideology_russian_patriarch:'俄罗斯东正教牧首既维护沙皇权威，也支持农奴制。与一般父权主义相比，他们更愿承认女性的财产权。',
+    ideology_oriental_orthodox_patriarch:'东方正统教会牧首在维护传统家庭秩序的同时，也重视儿童教育。他们支持义务小学，反对放任童工。',
+    ideology_buddhist_moralist:'在这套设定里，僧侣希望由宗教权威引导国家。神权制因此超过君主制，成为他们最偏好的政体。',
+    ideology_shinto_moralist:'神道教徒把天皇的神圣地位与政治权威联系起来。除了拥护君主和国教，他们还明确支持独裁制。',
+    ideology_hindu_moralist:'印度教僧侣希望宗教等级也体现在行政任职上。他们支持国教、严格的种姓制度和世袭官僚。',
+    ideology_hindu_moralist_british_india:'在英国统治下，国教可能成为殖民当局推行自身信仰的工具。印度教僧侣仍维护种姓制度，却转而支持政教完全分离。',
+    ideology_sikh_moralist:'锡克教道德主义者重视不同信仰共存，尤其支持信仰自由。他们还关心军队如何组织，对政体本身没有直接表态。',
+    ideology_ibadi_shura:'舒拉强调领袖须经共同体协商认可。它支持集会权和地产投票，反对独裁，也没有把协商扩大为普选。',
+    ideology_ibadi_imamate:'伊玛目主义把宗教领袖执政与家庭规范联系起来。政体、国教和女性权利归在一起，言论与协商则交给舒拉主义。',
+    ideology_confucian:'儒生同时取代虔信徒和道德主义者，强调君主权威与言论约束。原先有关办学和行医的主张没有随之保留。',
+    ideology_corporatist:'法团主义把教会的社会职责扩展到劳资调解。教会学校和慈善医疗仍受支持，工资补贴与法团化工会也加入主张。',
+
+    // Intelligentsia and Trade Unions
+    ideology_rangaku:'兰学派希望借鉴海外制度，因而把宪政讨论延伸到开放国门。他们反对孤立主义和关闭边境，也支持移民管制。',
+    ideology_republican:'立宪派和共和派都支持扩大选举权，分歧在于是否保留君主。共和派更偏好总统共和制，对君主制转为中立。',
+    ideology_liberal_modern:'女权主义研究让知识分子把个人自由进一步落实到女性身上。对女性工作和妇女选举权的态度都从中立改为支持。',
+    ideology_egalitarian_modern:'工会把平等原则延伸到女性工作和参政。原有的教育、言论和儿童权利主张全部保留，另增女性权利。'
+  }
+};
